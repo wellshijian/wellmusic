@@ -1,0 +1,136 @@
+name: WELL MUSIC 每日版本检查与自动构建
+
+on:
+  schedule:
+    # 每天北京时间 10:00 (UTC 02:00) 自动检查核心引擎更新状态
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: '无新核心版本时也强制触发集成构建与发布'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check_and_sync:
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.sync.outputs.should_release }}
+      next_tag: ${{ steps.sync.outputs.next_tag }}
+    steps:
+      - name: 检出当前主分支仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 检查核心版本状态并执行自动化集成
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
+          CORE_REPO: ${{ vars.CORE_SYNC_REPO }}
+          TARGET_REPO: ${{ github.repository }}
+          FORCE_RELEASE: ${{ inputs.force_release || false }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$CORE_REPO" ]; then
+            echo "未配置 CORE_SYNC_REPO 变量，跳过外部引擎版本检查。"
+            if [ "$FORCE_RELEASE" != "true" ]; then
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          python -m pip install --upgrade pip pillow
+
+          LOCAL_BASE=$(python -c "import json; print(json.load(open('version.json'))['base_version'])")
+          LOCAL_VER=$(python -c "import json; print(json.load(open('version.json'))['version'])")
+          LATEST_OWN=$(gh release list --repo "$TARGET_REPO" --limit 1 --json tagName --jq '.[0].tagName // ""' || true)
+
+          HAS_CORE_UPDATE="false"
+          NEW_BASE="$LOCAL_BASE"
+          LATEST_CORE_TAG=""
+
+          if [ -n "$CORE_REPO" ]; then
+            LATEST_CORE_TAG=$(gh api "repos/${CORE_REPO}/releases/latest" --jq '.tag_name // ""')
+            if [ -z "$LATEST_CORE_TAG" ]; then
+              echo "无法获取核心仓库最新标签，结束检查。"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            NEW_BASE="${LATEST_CORE_TAG#v}"
+            echo "核心版本状态: 本地=${LOCAL_BASE}, 远端=${NEW_BASE}, 当前发行=${LOCAL_VER}"
+            if [ "$NEW_BASE" != "$LOCAL_BASE" ]; then
+              HAS_CORE_UPDATE="true"
+            fi
+          fi
+
+          if [ "$HAS_CORE_UPDATE" != "true" ] && [ "$FORCE_RELEASE" != "true" ]; then
+            echo "当前已是最新同步版本，无需重新构建。"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$HAS_CORE_UPDATE" = "true" ]; then
+            echo "检测到核心版本更新 (${LOCAL_BASE} -> ${NEW_BASE})，开始拉取快照..."
+            git config user.name "WELL"
+            git config user.email "well@users.noreply.github.com"
+
+            git remote add temp-core "https://github.com/${CORE_REPO}.git"
+            git fetch --depth 1 --no-tags temp-core "refs/tags/${LATEST_CORE_TAG}:refs/tags/core-sync-snap"
+
+            # 清空工作树并检出最新核心代码快照后，还原独有集成配置与工作流文件
+            git rm -rf --ignore-unmatch . >/dev/null
+            git checkout core-sync-snap -- .
+            git clean -fd .github/workflows assets/brand scripts
+            git checkout HEAD -- assets/brand scripts/build_config.py .github/workflows version.json
+
+            # 移除临时标签与临时远端，保持仓库洁净
+            git tag -d core-sync-snap
+            git remote remove temp-core
+          fi
+
+          NEXT_VER=$(python - "$NEW_BASE" "$LOCAL_VER" "$LATEST_OWN" << 'PY'
+          import sys
+          def parse(v):
+              p = [int(x) for x in v.strip().lstrip("vV").split("-")[0].split(".") if x.isdigit()]
+              while len(p) < 3: p.append(0)
+              return tuple(p[:3])
+          base = parse(sys.argv[1])
+          cur = parse(sys.argv[2])
+          own = parse(sys.argv[3]) if sys.argv[3] else (0, 0, 0)
+          floor = max(base, cur, own)
+          nxt = (floor[0], floor[1], floor[2] + 1)
+          print(f"{nxt[0]}.{nxt[1]}.{nxt[2]}")
+          PY
+          )
+
+          python scripts/build_config.py --base-version "$NEW_BASE" --version "$NEXT_VER"
+
+          git config user.name "WELL"
+          git config user.email "well@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: 更新核心构建配置至 v${NEXT_VER}"
+            git push origin HEAD:main
+          fi
+
+          if ! git rev-parse "v${NEXT_VER}" >/dev/null 2>&1; then
+            git tag "v${NEXT_VER}"
+            git push origin "v${NEXT_VER}"
+          fi
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "next_tag=v${NEXT_VER}" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: check_and_sync
+    if: needs.check_and_sync.outputs.should_release == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.check_and_sync.outputs.next_tag }}
+    secrets: inherit

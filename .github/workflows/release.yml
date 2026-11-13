@@ -1,0 +1,331 @@
+name: WELL MUSIC 构建与发布
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布标签（留空则使用 version.json 当前版本）'
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      tag:
+        description: '发布标签'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  APP_ID: wellmusic
+  APP_TITLE: WELL MUSIC
+  APP_AUTHOR: WELL
+  BUNDLE_ID: com.wellshijian.wellmusic
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      changelog: ${{ steps.meta.outputs.changelog }}
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 解析发布版本号与更新日志
+        id: meta
+        shell: python
+        run: |
+          import json, os, re
+          from pathlib import Path
+
+          input_tag = "${{ inputs.tag || github.ref_name }}".strip()
+          ver_data = json.loads(Path("version.json").read_text(encoding="utf-8"))
+          if input_tag.startswith("v") and re.match(r"^v\d+\.\d+\.\d+", input_tag):
+              version = input_tag.lstrip("v")
+              tag = input_tag
+          else:
+              version = ver_data["version"]
+              tag = f"v{version}"
+
+          readme = Path("README.md").read_text(encoding="utf-8")
+          m = re.search(rf"###\s+v?{re.escape(version)}\s*\n(.*?)(?=\n###\s+|\n##\s+|\Z)", readme, re.S)
+          app_title = os.environ.get("APP_TITLE", "WELL MUSIC")
+          notes = m.group(1).strip() if m else f"- {app_title} v{version} 正式构建发布\n- 内置多节点国内加速更新通道与 SHA-256 校验"
+          Path("release_notes.md").write_text(notes + "\n", encoding="utf-8")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+              fh.write(f"version={version}\n")
+              fh.write("changelog<<EOF\n" + notes + "\nEOF\n")
+
+      - name: 上传发布说明产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes-md
+          path: release_notes.md
+
+  build_windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 配置 .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 安装依赖并同步品牌与构建配置
+        run: |
+          python -m pip install --upgrade pip pillow
+          python scripts/build_config.py --version "${{ needs.prepare.outputs.version }}"
+
+      - name: 编译任务栏歌词原生辅助进程
+        shell: pwsh
+        run: |
+          cmake -S src/Native/KugouTaskbarLyricsNative -B build-taskbar -G "Visual Studio 17 2022" -A x64
+          cmake --build build-taskbar --config Release
+          $builtExe = Get-ChildItem -Path build-taskbar -Recurse -Filter "wellmusic-taskbar-lyrics.exe" | Select-Object -First 1
+          if ($builtExe) {
+            Copy-Item -Force $builtExe.FullName "src/Apps/KugouAvaloniaPlayer/Native/wellmusic-taskbar-lyrics.exe"
+          }
+
+      - name: 发布桌面端与 CLI 应用 (win-x64)
+        shell: pwsh
+        run: |
+          dotnet publish src/Apps/KugouAvaloniaPlayer/KugouAvaloniaPlayer.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:BUILD_VERSION="${{ needs.prepare.outputs.version }}" `
+            -o publish/win-x64
+          dotnet publish src/Apps/KaMusic.Cli/KaMusic.Cli.csproj `
+            -c Release -r win-x64 --self-contained true `
+            -p:Version="${{ needs.prepare.outputs.version }}" `
+            -o publish/cli-win-x64
+
+      - name: 打包 Windows 安装程序、MSI 与便携版
+        shell: pwsh
+        run: |
+          dotnet tool install -g vpk
+          $ver = "${{ needs.prepare.outputs.version }}"
+          vpk pack `
+            -u $env:APP_ID `
+            -v $ver `
+            -p ./publish/win-x64 `
+            -o ./releases/win-x64 `
+            -c win-x64 `
+            -r win-x64 `
+            -e wellmusic.exe `
+            -i ./src/Apps/KugouAvaloniaPlayer/Assets/wellmusic.ico `
+            --packTitle "$env:APP_TITLE" `
+            --packAuthors "$env:APP_AUTHOR" `
+            --msi
+
+          $msi = Get-ChildItem -Path ./releases/win-x64 -Filter "*.msi" | Select-Object -First 1
+          if ($msi -and (Test-Path ".github/scripts/customize-velopack-msi.ps1")) {
+            & .github/scripts/customize-velopack-msi.ps1 -Path $msi.FullName
+          }
+
+          New-Item -ItemType Directory -Force ./upload-win | Out-Null
+          Copy-Item ./releases/win-x64/* ./upload-win/
+          $setup = Get-ChildItem ./upload-win -Filter "*Setup.exe" | Select-Object -First 1
+          if ($setup -and $setup.Name -ne "wellmusic-win-x64-Setup.exe") {
+            Copy-Item -Force $setup.FullName "./upload-win/wellmusic-win-x64-Setup.exe"
+          }
+          $portable = Get-ChildItem ./upload-win -Filter "*Portable.zip" | Select-Object -First 1
+          if ($portable -and $portable.Name -ne "wellmusic-win-x64-Portable.zip") {
+            Copy-Item -Force $portable.FullName "./upload-win/wellmusic-win-x64-Portable.zip"
+          }
+          Compress-Archive -Path ./publish/cli-win-x64/* -DestinationPath ./upload-win/wellmusic-cli-win-x64.zip -Force
+
+      - name: 上传 Windows 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-win-x64
+          path: upload-win/*
+
+  build_linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+          - rid: linux-arm64
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 配置 .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 安装依赖并同步构建配置
+        run: |
+          python -m pip install --upgrade pip pillow
+          python scripts/build_config.py --version "${{ needs.prepare.outputs.version }}"
+
+      - name: 发布应用 (${{ matrix.rid }})
+        run: |
+          dotnet publish src/Apps/KugouAvaloniaPlayer/KugouAvaloniaPlayer.csproj \
+            -c Release -r ${{ matrix.rid }} --self-contained true \
+            -p:BUILD_VERSION="${{ needs.prepare.outputs.version }}" \
+            -o publish/${{ matrix.rid }}
+          dotnet publish src/Apps/KaMusic.Cli/KaMusic.Cli.csproj \
+            -c Release -r ${{ matrix.rid }} --self-contained true \
+            -p:Version="${{ needs.prepare.outputs.version }}" \
+            -o publish/cli-${{ matrix.rid }}
+
+      - name: 打包 Linux 发行产物 (${{ matrix.rid }})
+        run: |
+          mkdir -p upload-linux
+          if [ "${{ matrix.rid }}" = "linux-x64" ]; then
+            dotnet tool install -g vpk
+            export PATH="$HOME/.dotnet/tools:$PATH"
+            vpk pack \
+              -u "$APP_ID" \
+              -v "${{ needs.prepare.outputs.version }}" \
+              -p ./publish/linux-x64 \
+              -o ./releases/linux-x64 \
+              -c linux-x64 \
+              -r linux-x64 \
+              -e wellmusic \
+              -i ./src/Apps/KugouAvaloniaPlayer/Assets/wellmusic-logo.png \
+              --packTitle "$APP_TITLE" \
+              --packAuthors "$APP_AUTHOR"
+            cp ./releases/linux-x64/* upload-linux/
+          else
+            tar -C ./publish/linux-arm64 -czf "upload-linux/${APP_ID}-linux-arm64.tar.gz" .
+          fi
+          tar -C "./publish/cli-${{ matrix.rid }}" -czf "upload-linux/${APP_ID}-cli-${{ matrix.rid }}.tar.gz" .
+
+      - name: 上传 Linux 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.rid }}
+          path: upload-linux/*
+
+  build_macos:
+    needs: prepare
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: osx-arm64
+          - rid: osx-x64
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python 环境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 配置 .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 安装依赖并同步构建配置
+        run: |
+          python -m pip install --upgrade pip pillow
+          python scripts/build_config.py --version "${{ needs.prepare.outputs.version }}"
+
+      - name: 发布应用 (${{ matrix.rid }})
+        run: |
+          dotnet publish src/Apps/KugouAvaloniaPlayer/KugouAvaloniaPlayer.csproj \
+            -c Release -r ${{ matrix.rid }} --self-contained true \
+            -p:BUILD_VERSION="${{ needs.prepare.outputs.version }}" \
+            -o publish/${{ matrix.rid }}
+
+      - name: 打包 macOS 发行产物 (${{ matrix.rid }})
+        run: |
+          mkdir -p upload-mac
+          if [ "${{ matrix.rid }}" = "osx-arm64" ]; then
+            dotnet tool install -g vpk
+            export PATH="$HOME/.dotnet/tools:$PATH"
+            vpk pack \
+              -u "$APP_ID" \
+              -v "${{ needs.prepare.outputs.version }}" \
+              -p ./publish/osx-arm64 \
+              -o ./releases/osx-arm64 \
+              -c osx-arm64 \
+              -r osx-arm64 \
+              -e wellmusic \
+              -i ./src/Apps/KugouAvaloniaPlayer/Assets/wellmusic-logo.png \
+              --packTitle "$APP_TITLE" \
+              --packAuthors "$APP_AUTHOR" \
+              --bundleId "$BUNDLE_ID" || true
+            if compgen -G "./releases/osx-arm64/*" > /dev/null; then
+              cp ./releases/osx-arm64/* upload-mac/
+            else
+              tar -C ./publish/osx-arm64 -czf "upload-mac/${APP_ID}-osx-arm64.tar.gz" .
+            fi
+          else
+            tar -C ./publish/osx-x64 -czf "upload-mac/${APP_ID}-osx-x64.tar.gz" .
+          fi
+
+      - name: 上传 macOS 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.rid }}
+          path: upload-mac/*
+
+  publish:
+    needs: [prepare, build_windows, build_linux, build_macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 汇总所有平台构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 整理发行文件与发布说明
+        shell: bash
+        run: |
+          mkdir -p dist-all
+          find artifacts -type f ! -name 'release_notes.md' -exec cp -f {} dist-all/ \;
+          cp -f artifacts/release-notes-md/release_notes.md release_notes.md
+          ls -lh dist-all
+
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN || github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" --repo "$TARGET_REPO" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "WELL MUSIC v$VERSION" --notes-file release_notes.md --repo "$TARGET_REPO"
+            gh release upload "$TAG" dist-all/* --clobber --repo "$TARGET_REPO"
+          else
+            gh release create "$TAG" dist-all/* \
+              --title "WELL MUSIC v$VERSION" \
+              --notes-file release_notes.md \
+              --repo "$TARGET_REPO"
+          fi
+
+          gh api "repos/${TARGET_REPO}/releases?per_page=10" > release-notes.json
+          gh release upload "$TAG" release-notes.json --clobber --repo "$TARGET_REPO"

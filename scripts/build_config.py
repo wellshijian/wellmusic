@@ -1,0 +1,1309 @@
+#!/usr/bin/env python3
+"""
+WELL MUSIC 构建集成与品牌配置脚本。
+
+功能说明：
+1. 根据 version.json 与参数计算发布版本号（幂等递增补丁号，确保触发应用内在线更新）。
+2. 从 assets/brand/icon.ico 同步生成全部尺寸的图标资源（ICO / PNG / WebP）。
+3. 统一应用显示名称、程序包名、进程名、数据目录、日志前缀、系统媒体标识及附属组件命名。
+4. 注入多节点国内高速 GitHub 镜像加速通道与 6 秒超时无感切换逻辑（保留 Velopack 官方 SHA-256 校验）。
+5. 可在本地及 CI 环境重复幂等执行，保持构建配置一致性。
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+from typing import Iterable
+
+from PIL import Image
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+VERSION_FILE = REPO_ROOT / "version.json"
+BRAND_ICON_SRC = REPO_ROOT / "assets" / "brand" / "icon.ico"
+
+APP_DISPLAY_NAME = "WELL MUSIC"
+PACKAGE_ID = "wellmusic"
+AUTHOR_NAME = "WELL"
+REPO_SLUG = "wellshijian/wellmusic"
+REPO_URL = f"https://github.com/{REPO_SLUG}"
+TASKBAR_LYRICS_EXE = "wellmusic-taskbar-lyrics.exe"
+WAYLAND_LYRICS_BIN = "wellmusic-wayland-lyrics"
+CLI_DISPLAY_NAME = "WELL MUSIC"
+CLI_BIN_NAME = "wellmusic-cli"
+
+MIRROR_NODES = [
+    ("国内加速节点 1 (gh-proxy)", "https://gh-proxy.com/"),
+    ("国内加速节点 2 (ghfast)", "https://ghfast.top/"),
+    ("国内加速节点 3 (v6.gh-proxy)", "https://v6.gh-proxy.com/"),
+    ("国内加速节点 4 (ghproxy)", "https://ghproxy.net/"),
+    ("国内加速节点 5 (wget.la)", "https://wget.la/"),
+    ("GitHub 官方直连", ""),
+]
+
+
+def parse_semver(ver: str) -> tuple[int, int, int]:
+    cleaned = ver.strip().lstrip("vV").split("-", 1)[0]
+    parts = [int(x) for x in cleaned.split(".") if x.isdigit()]
+    while len(parts) < 3:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2])
+
+
+def format_semver(t: tuple[int, int, int]) -> str:
+    return f"{t[0]}.{t[1]}.{t[2]}"
+
+
+def resolve_version(
+    base_version_arg: str | None,
+    explicit_version_arg: str | None,
+    bump_patch: bool,
+) -> tuple[str, str]:
+    data = {"base_version": "4.2.4", "version": "4.2.5"}
+    if VERSION_FILE.exists():
+        data.update(json.loads(VERSION_FILE.read_text(encoding="utf-8")))
+
+    base_ver = format_semver(parse_semver(base_version_arg or data["base_version"]))
+    current_ver = format_semver(parse_semver(data["version"]))
+
+    if explicit_version_arg:
+        target_ver = format_semver(parse_semver(explicit_version_arg))
+    else:
+        b = parse_semver(base_ver)
+        c = parse_semver(current_ver)
+        candidate = (b[0], b[1], b[2] + 1)
+        if c > candidate:
+            target_t = (c[0], c[1], c[2] + (1 if bump_patch else 0))
+        elif bump_patch:
+            target_t = (candidate[0], candidate[1], candidate[2] + 1)
+        else:
+            target_t = candidate
+        target_ver = format_semver(target_t)
+
+    VERSION_FILE.write_text(
+        json.dumps({"base_version": base_ver, "version": target_ver}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return base_ver, target_ver
+
+
+def write_bytes_if_changed(path: Path, data: bytes) -> bool:
+    if path.exists() and path.read_bytes() == data:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return True
+
+
+def sync_icons() -> list[str]:
+    if not BRAND_ICON_SRC.exists():
+        raise FileNotFoundError(f"未找到品牌图标源文件: {BRAND_ICON_SRC}")
+
+    changed: list[str] = []
+    assets_dir = REPO_ROOT / "src" / "Apps" / "KugouAvaloniaPlayer" / "Assets"
+    docs_icons_dir = REPO_ROOT / "docs" / "branding" / "icons"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    docs_icons_dir.mkdir(parents=True, exist_ok=True)
+
+    with Image.open(BRAND_ICON_SRC) as im:
+        rgba = im.convert("RGBA")
+        ico_sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+
+        ico_buf = io.BytesIO()
+        rgba.save(ico_buf, format="ICO", sizes=ico_sizes)
+        ico_bytes = ico_buf.getvalue()
+        for ico_target in [assets_dir / "wellmusic.ico", docs_icons_dir / "wellmusic.ico"]:
+            if write_bytes_if_changed(ico_target, ico_bytes):
+                changed.append(str(ico_target.relative_to(REPO_ROOT)))
+
+        logo_512 = rgba.resize((512, 512), Image.Resampling.LANCZOS)
+        png_buf = io.BytesIO()
+        logo_512.save(png_buf, format="PNG")
+        png_target = assets_dir / "wellmusic-logo.png"
+        if write_bytes_if_changed(png_target, png_buf.getvalue()):
+            changed.append(str(png_target.relative_to(REPO_ROOT)))
+
+        webp_buf = io.BytesIO()
+        logo_512.save(webp_buf, format="WEBP", quality=95, method=6)
+        webp_target = assets_dir / "wellmusic-logo.webp"
+        if write_bytes_if_changed(webp_target, webp_buf.getvalue()):
+            changed.append(str(webp_target.relative_to(REPO_ROOT)))
+
+    legacy_icons = [
+        assets_dir / "ka-music.ico",
+        assets_dir / "Test.ico",
+        assets_dir / "ka-logo.png",
+        assets_dir / "ka-logo.webp",
+        docs_icons_dir / "ka-music.ico",
+    ]
+    for p in legacy_icons:
+        if p.exists():
+            p.unlink()
+            changed.append(f"removed:{p.relative_to(REPO_ROOT)}")
+
+    return changed
+
+
+def write_if_changed(path: Path, content: str) -> bool:
+    if path.exists():
+        old = path.read_text(encoding="utf-8")
+        if old == content:
+            return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+    return True
+
+
+def replace_in_file(path: Path, replacements: Iterable[tuple[str, str]], regex_subs: Iterable[tuple[str, str]] = ()) -> bool:
+    if not path.exists():
+        return False
+    original = path.read_text(encoding="utf-8")
+    updated = original
+    for old, new in replacements:
+        updated = updated.replace(old, new)
+    for pattern, repl in regex_subs:
+        updated = re.sub(pattern, repl, updated, flags=re.MULTILINE)
+    if updated == original:
+        return False
+    path.write_text(updated, encoding="utf-8", newline="\n")
+    return True
+
+
+def write_mirror_downloader() -> bool:
+    nodes_cs = ",\n".join(
+        f'        new("{name}", "{prefix}")' for name, prefix in MIRROR_NODES
+    )
+    content = f"""using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Velopack.Sources;
+
+namespace KugouAvaloniaPlayer.Services;
+
+/// <summary>
+/// 多节点高速下载器：支持连接与响应超时 6 秒自动无感切换，保留 Velopack 原生 SHA-256 校验。
+/// </summary>
+internal sealed class GitHubMirrorDownloader : IFileDownloader
+{{
+    internal sealed record MirrorNode(string Name, string Prefix);
+
+    private static readonly TimeSpan NodeTimeout = TimeSpan.FromSeconds(6);
+
+    internal static readonly MirrorNode[] DefaultNodes =
+    [
+{nodes_cs}
+    ];
+
+    private static readonly SocketsHttpHandler SharedHandler = new()
+    {{
+        ConnectTimeout = NodeTimeout,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        AllowAutoRedirect = true,
+        MaxAutomaticRedirections = 10
+    }};
+
+    private static readonly HttpClient SharedClient = new(SharedHandler)
+    {{
+        Timeout = Timeout.InfiniteTimeSpan
+    }};
+
+    private readonly ILogger? _logger;
+
+    public GitHubMirrorDownloader(ILogger? logger = null)
+    {{
+        _logger = logger;
+    }}
+
+    public async Task DownloadFile(
+        string url,
+        string targetFile,
+        Action<int> progress,
+        IDictionary<string, string>? headers = null,
+        double timeout = 30,
+        CancellationToken cancelToken = default)
+    {{
+        var targetDir = Path.GetDirectoryName(targetFile);
+        if (!string.IsNullOrWhiteSpace(targetDir))
+            Directory.CreateDirectory(targetDir);
+
+        var tempFile = targetFile + ".tmp";
+        var candidates = BuildCandidateUrls(url);
+        Exception? lastException = null;
+
+        foreach (var (nodeName, candidateUrl) in candidates)
+        {{
+            try
+            {{
+                using var request = CreateRequest(candidateUrl, headers);
+                using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
+                headerCts.CancelAfter(NodeTimeout);
+
+                using var response = await SharedClient.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    headerCts.Token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                EnsureNotHtmlError(response, candidateUrl);
+
+                var totalBytes = response.Content.Headers.ContentLength ?? -1L;
+                await using var netStream = await response.Content.ReadAsStreamAsync(headerCts.Token).ConfigureAwait(false);
+                await using (var fs = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                {{
+                    var buffer = new byte[81920];
+                    long readTotal = 0;
+                    var lastPercent = -1;
+
+                    while (true)
+                    {{
+                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
+                        readCts.CancelAfter(NodeTimeout);
+                        var bytesRead = await netStream.ReadAsync(buffer.AsMemory(0, buffer.Length), readCts.Token).ConfigureAwait(false);
+                        if (bytesRead <= 0)
+                            break;
+
+                        await fs.WriteAsync(buffer.AsMemory(0, bytesRead), cancelToken).ConfigureAwait(false);
+                        readTotal += bytesRead;
+
+                        if (totalBytes > 0)
+                        {{
+                            var percent = (int)Math.Clamp(readTotal * 100L / totalBytes, 0, 100);
+                            if (percent != lastPercent)
+                            {{
+                                lastPercent = percent;
+                                progress?.Invoke(percent);
+                            }}
+                        }}
+                    }}
+                }}
+
+                if (File.Exists(targetFile))
+                    File.Delete(targetFile);
+                File.Move(tempFile, targetFile);
+                progress?.Invoke(100);
+                _logger?.LogInformation("下载通道命中 [{{Node}}]: {{Url}}", nodeName, candidateUrl);
+                return;
+            }}
+            catch (OperationCanceledException) when (cancelToken.IsCancellationRequested)
+            {{
+                SafeDelete(tempFile);
+                throw;
+            }}
+            catch (Exception ex)
+            {{
+                SafeDelete(tempFile);
+                lastException = ex;
+                _logger?.LogWarning("下载通道 [{{Node}}] 不可用或超时，自动切换下一节点: {{Reason}}", nodeName, ex.Message);
+            }}
+        }}
+
+        throw new HttpRequestException($"所有下载通道均不可用: {{url}}", lastException);
+    }}
+
+    public async Task<byte[]> DownloadBytes(
+        string url,
+        IDictionary<string, string>? headers = null,
+        double timeout = 30)
+    {{
+        var candidates = BuildCandidateUrls(url);
+        Exception? lastException = null;
+
+        foreach (var (nodeName, candidateUrl) in candidates)
+        {{
+            try
+            {{
+                using var request = CreateRequest(candidateUrl, headers);
+                using var cts = new CancellationTokenSource(NodeTimeout);
+                using var response = await SharedClient.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    cts.Token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                EnsureNotHtmlError(response, candidateUrl);
+
+                var data = await response.Content.ReadAsByteArrayAsync(cts.Token).ConfigureAwait(false);
+                _logger?.LogInformation("资源校验通过 [{{Node}}]: {{Url}}", nodeName, candidateUrl);
+                return data;
+            }}
+            catch (Exception ex)
+            {{
+                lastException = ex;
+                _logger?.LogWarning("通道 [{{Node}}] 请求失败，切换下一节点: {{Reason}}", nodeName, ex.Message);
+            }}
+        }}
+
+        throw new HttpRequestException($"所有下载通道均不可用: {{url}}", lastException);
+    }}
+
+    public async Task<string> DownloadString(
+        string url,
+        IDictionary<string, string>? headers = null,
+        double timeout = 30)
+    {{
+        var bytes = await DownloadBytes(url, headers, timeout).ConfigureAwait(false);
+        return Encoding.UTF8.GetString(bytes);
+    }}
+
+    public static async Task<string?> FetchStringWithFailoverAsync(
+        HttpClient client,
+        string url,
+        ILogger? logger = null,
+        CancellationToken cancellationToken = default)
+    {{
+        foreach (var (nodeName, candidateUrl) in BuildCandidateUrls(url))
+        {{
+            try
+            {{
+                using var request = new HttpRequestMessage(HttpMethod.Get, candidateUrl);
+                request.Headers.UserAgent.ParseAdd("WELL-MUSIC/1.0");
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                cts.CancelAfter(NodeTimeout);
+
+                using var response = await client.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    cts.Token).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode)
+                    continue;
+
+                var contentType = response.Content.Headers.ContentType?.MediaType;
+                if (!string.IsNullOrWhiteSpace(contentType) &&
+                    contentType.Contains("html", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                return await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            }}
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {{
+                throw;
+            }}
+            catch (Exception ex)
+            {{
+                logger?.LogDebug("更新日志通道 [{{Node}}] 超时或不可用: {{Message}}", nodeName, ex.Message);
+            }}
+        }}
+
+        return null;
+    }}
+
+    internal static IReadOnlyList<(string NodeName, string Url)> BuildCandidateUrls(string url)
+    {{
+        if (!url.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase) &&
+            !url.StartsWith("https://raw.githubusercontent.com/", StringComparison.OrdinalIgnoreCase))
+        {{
+            return [("直连", url)];
+        }}
+
+        var list = new List<(string, string)>(DefaultNodes.Length);
+        foreach (var node in DefaultNodes)
+        {{
+            list.Add((node.Name, string.IsNullOrEmpty(node.Prefix) ? url : node.Prefix + url));
+        }}
+
+        return list;
+    }}
+
+    private static HttpRequestMessage CreateRequest(string url, IDictionary<string, string>? headers)
+    {{
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.UserAgent.ParseAdd("WELL-MUSIC/1.0");
+        if (headers is not null)
+        {{
+            foreach (var kv in headers)
+            {{
+                request.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
+            }}
+        }}
+
+        return request;
+    }}
+
+    private static void EnsureNotHtmlError(HttpResponseMessage response, string url)
+    {{
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (!string.IsNullOrWhiteSpace(mediaType) &&
+            mediaType.Contains("html", StringComparison.OrdinalIgnoreCase) &&
+            !url.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+        {{
+            throw new InvalidOperationException($"节点返回无效 HTML 响应 ({{mediaType}})");
+        }}
+    }}
+
+    private static void SafeDelete(string path)
+    {{
+        try
+        {{
+            if (File.Exists(path))
+                File.Delete(path);
+        }}
+        catch
+        {{
+            // 忽略临时文件清理异常
+        }}
+    }}
+}}
+"""
+    target = REPO_ROOT / "src" / "Apps" / "KugouAvaloniaPlayer" / "Services" / "GitHubMirrorDownloader.cs"
+    return write_if_changed(target, content)
+
+
+def patch_update_and_release_services() -> list[str]:
+    changed: list[str] = []
+
+    app_update = REPO_ROOT / "src" / "Apps" / "KugouAvaloniaPlayer" / "Services" / "AppUpdateService.cs"
+    old_block = re.compile(
+        r'private const string GitHubRepositoryUrl = .*?;\s*'
+        r'private const string GiteeReleaseBaseUrl = .*?;\s*'
+        r'public async Task<UpdateCheckResult> CheckForUpdatesAsync\(bool showNoUpdateToast = false\)\s*\{\s*try\s*\{\s*'
+        r'var candidates = new\[\]\s*\{.*?\n\s*\};',
+        re.DOTALL,
+    )
+    new_block = (
+        f'private const string GitHubRepositoryUrl = "{REPO_URL}";\n'
+        f'    private const string AcceleratedReleaseBaseUrl = "{REPO_URL}/releases/latest/download/";\n\n'
+        f'    public async Task<UpdateCheckResult> CheckForUpdatesAsync(bool showNoUpdateToast = false)\n'
+        f'    {{\n'
+        f'        try\n'
+        f'        {{\n'
+        f'            var mirrorDownloader = new GitHubMirrorDownloader(logger);\n'
+        f'            var candidates = new[]\n'
+        f'            {{\n'
+        f'                new UpdateSourceCandidate(\n'
+        f'                    "国内高速加速",\n'
+        f'                    new UpdateManager(new SimpleWebSource(AcceleratedReleaseBaseUrl, mirrorDownloader)),\n'
+        f'                    Priority: 1),\n'
+        f'                new UpdateSourceCandidate(\n'
+        f'                    "GitHub 官方源",\n'
+        f'                    new UpdateManager(new GithubSource(GitHubRepositoryUrl, null, false, mirrorDownloader)),\n'
+        f'                    Priority: 0)\n'
+        f'            }};'
+    )
+    if app_update.exists():
+        txt = app_update.read_text(encoding="utf-8")
+        new_txt, n = old_block.subn(new_block, txt, count=1)
+        if n == 0:
+            # 幂等补充同步常量
+            new_txt = re.sub(
+                r'private const string GitHubRepositoryUrl = "[^"]+";',
+                f'private const string GitHubRepositoryUrl = "{REPO_URL}";',
+                txt,
+            )
+            new_txt = re.sub(
+                r'private const string AcceleratedReleaseBaseUrl = "[^"]+";',
+                f'private const string AcceleratedReleaseBaseUrl = "{REPO_URL}/releases/latest/download/";',
+                new_txt,
+            )
+        if new_txt != txt:
+            app_update.write_text(new_txt, encoding="utf-8", newline="\n")
+            changed.append(str(app_update.relative_to(REPO_ROOT)))
+
+    gh_rel = REPO_ROOT / "src" / "Apps" / "KugouAvaloniaPlayer" / "Services" / "GitHubReleaseService.cs"
+    if gh_rel.exists():
+        txt = gh_rel.read_text(encoding="utf-8")
+        new_method = f"""    private const string ReleasesApi = "https://api.github.com/repos/{REPO_SLUG}/releases";
+    private const string ReleaseNotesFeedUrl = "{REPO_URL}/releases/latest/download/release-notes.json";
+
+    public async Task<IReadOnlyList<GitHubReleaseInfo>> GetRecentReleasesAsync(
+        int count,
+        CancellationToken cancellationToken = default)
+    {{
+        if (count <= 0)
+            return [];
+
+        try
+        {{
+            using var client = httpClientFactory.CreateClient(nameof(GitHubReleaseService));
+            var mirrorJson = await GitHubMirrorDownloader.FetchStringWithFailoverAsync(
+                client,
+                ReleaseNotesFeedUrl,
+                logger,
+                cancellationToken);
+            if (!string.IsNullOrWhiteSpace(mirrorJson))
+            {{
+                var parsed = ParseReleasesJson(mirrorJson, count);
+                if (parsed.Count > 0)
+                    return parsed;
+            }}
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"{{ReleasesApi}}?per_page={{count}}");
+            request.Headers.UserAgent.ParseAdd("WELL-MUSIC/1.0");
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+
+            using var apiCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            apiCts.CancelAfter(TimeSpan.FromSeconds(6));
+            using var response = await client.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                apiCts.Token);
+            response.EnsureSuccessStatusCode();
+
+            var apiJson = await response.Content.ReadAsStringAsync(apiCts.Token);
+            return ParseReleasesJson(apiJson, count);
+        }}
+        catch (Exception ex)
+        {{
+            logger.LogWarning("加载版本更新日志失败: {{Error}}", DescribeException(ex));
+            return [];
+        }}
+    }}
+
+    private static List<GitHubReleaseInfo> ParseReleasesJson(string json, int count)
+    {{
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var releases = new List<GitHubReleaseInfo>();
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {{
+            var tagName = GetString(item, "tag_name");
+            if (string.IsNullOrWhiteSpace(tagName))
+                continue;
+
+            var name = GetString(item, "name");
+            var title = string.IsNullOrWhiteSpace(name) ? tagName : name;
+            var summary = FormatReleaseSummary(GetString(item, "body"));
+            var publishedAt = FormatPublishedAt(GetString(item, "published_at"));
+            var url = GetString(item, "html_url");
+
+            releases.Add(new GitHubReleaseInfo(title, publishedAt, summary, url));
+            if (releases.Count >= count)
+                break;
+        }}
+
+        return releases;
+    }}"""
+        pattern = re.compile(
+            r'    private const string ReleasesApi = .*?(?=\n\n    private static string DescribeException)',
+            re.DOTALL,
+        )
+        new_txt, n = pattern.subn(new_method, txt, count=1)
+        if n == 0:
+            # 二次幂等运行：仅同步常量
+            new_txt = re.sub(
+                r'private const string ReleasesApi = "[^"]+";',
+                f'private const string ReleasesApi = "https://api.github.com/repos/{REPO_SLUG}/releases";',
+                txt,
+            )
+            new_txt = re.sub(
+                r'private const string ReleaseNotesFeedUrl = "[^"]+";',
+                f'private const string ReleaseNotesFeedUrl = "{REPO_URL}/releases/latest/download/release-notes.json";',
+                new_txt,
+            )
+        if new_txt != txt:
+            gh_rel.write_text(new_txt, encoding="utf-8", newline="\n")
+            changed.append(str(gh_rel.relative_to(REPO_ROOT)))
+
+    return changed
+
+
+def configure_desktop_app(target_version: str) -> list[str]:
+    changed: list[str] = []
+    app_dir = REPO_ROOT / "src" / "Apps" / "KugouAvaloniaPlayer"
+
+    # 1. 重命名 Windows 任务栏歌词原生进程
+    native_dir = app_dir / "Native"
+    old_taskbar = native_dir / "KugouTaskbarLyrics.exe"
+    new_taskbar = native_dir / TASKBAR_LYRICS_EXE
+    if old_taskbar.exists():
+        if new_taskbar.exists():
+            old_taskbar.unlink()
+        else:
+            old_taskbar.rename(new_taskbar)
+        changed.append(str(new_taskbar.relative_to(REPO_ROOT)))
+
+    # 2. 更新主项目 csproj
+    csproj = app_dir / "KugouAvaloniaPlayer.csproj"
+    if replace_in_file(
+        csproj,
+        replacements=[
+            ("<AssemblyName>KugouAvaloniaPlayer</AssemblyName>", f"<AssemblyName>{PACKAGE_ID}</AssemblyName>"),
+            ("<PackageId>KugouAvaloniaPlayer</PackageId>", f"<PackageId>{PACKAGE_ID}</PackageId>"),
+            ("<ApplicationIcon>Assets\\ka-music.ico</ApplicationIcon>", "<ApplicationIcon>Assets\\wellmusic.ico</ApplicationIcon>"),
+            ('<Content Include="Assets\\*.ico" CopyToOutputDirectory="PreserveNewest" />', '<Content Include="Assets\\wellmusic.ico" CopyToOutputDirectory="PreserveNewest" />'),
+            ("KugouTaskbarLyrics.exe", TASKBAR_LYRICS_EXE),
+            ("kugou-wayland-lyrics", WAYLAND_LYRICS_BIN),
+        ],
+        regex_subs=[
+            (
+                r'(<PackageId>[^<]+</PackageId>\s*)(?:<RootNamespace>[^<]+</RootNamespace>\s*)?',
+                f'<PackageId>{PACKAGE_ID}</PackageId>\n        <RootNamespace>KugouAvaloniaPlayer</RootNamespace>\n        <Product>{APP_DISPLAY_NAME}</Product>\n        <Title>{APP_DISPLAY_NAME}</Title>\n        <Authors>{AUTHOR_NAME}</Authors>\n        <Company>{AUTHOR_NAME}</Company>\n        ',
+            ) if "<Product>" not in csproj.read_text(encoding="utf-8") else (r"$^", ""),
+            (
+                r"<Version Condition=\"'\$\(BUILD_VERSION\)' == ''\">[^<]+</Version>",
+                f"<Version Condition=\"'$(BUILD_VERSION)' == ''\">{target_version}</Version>",
+            ),
+        ],
+    ):
+        changed.append(str(csproj.relative_to(REPO_ROOT)))
+
+    # 3. 统一 avares:// 程序集资源路径
+    for ext in ("*.axaml", "*.cs"):
+        for f in app_dir.rglob(ext):
+            if any(part in {"bin", "obj"} for part in f.parts):
+                continue
+            if replace_in_file(f, [("avares://KugouAvaloniaPlayer/", f"avares://{PACKAGE_ID}/")]):
+                changed.append(str(f.relative_to(REPO_ROOT)))
+
+    # 4. 界面、托盘、关于页、弹窗与窗口清单
+    ui_rules: list[tuple[Path, list[tuple[str, str]], list[tuple[str, str]]]] = [
+        (
+            app_dir / "Views" / "MainWindow.axaml",
+            [('Icon="/Assets/ka-music.ico"', 'Icon="/Assets/wellmusic.ico"'), ('Title="KA Music"', f'Title="{APP_DISPLAY_NAME}"')],
+            [],
+        ),
+        (
+            app_dir / "Controls" / "BottomPlaybackControl.axaml",
+            [("TargetNullValue='KA Music'", f"TargetNullValue='{APP_DISPLAY_NAME}'")],
+            [],
+        ),
+        (
+            app_dir / "Controls" / "KugouWindow.cs",
+            [("/// Application window chrome used by KA Music.", f"/// Application window chrome used by {APP_DISPLAY_NAME}.")],
+            [],
+        ),
+        (
+            app_dir / "App.TrayIcon.cs",
+            [("Assets/ka-music.ico", "Assets/wellmusic.ico"), ('ToolTipText = "KA Music"', f'ToolTipText = "{APP_DISPLAY_NAME}"')],
+            [],
+        ),
+        (
+            app_dir / "Views" / "Settings" / "AboutSection.axaml",
+            [
+                ('Source="/Assets/ka-logo.webp"', 'Source="/Assets/wellmusic-logo.webp"'),
+                ('<Border Classes="Pill" Margin="0,0,8,0">', '<Border Classes="Pill">'),
+            ],
+            [(r'\s*<TextBlock[^>]*Text="反馈群：1081635731"[^>]*/>\s*\n?', "\n")],
+        ),
+        (
+            app_dir / "ViewModels" / "SettingViewModel.cs",
+            [
+                ('"https://github.com/Linsxyx/KugouMusic.NET"', f'"{REPO_URL}"'),
+                ('AppDisplayName => "KA Music"', f'AppDisplayName => "{APP_DISPLAY_NAME}"'),
+            ],
+            [],
+        ),
+        (
+            app_dir / "app.manifest",
+            [('name="KugouAvaloniaPlayer.Desktop"', 'name="WELL.WellMusic.Desktop"')],
+            [],
+        ),
+        (
+            app_dir / "Services" / "TaskbarLyricsService.Windows.cs",
+            [("KugouTaskbarLyrics.exe", TASKBAR_LYRICS_EXE)],
+            [],
+        ),
+        (
+            app_dir / "Services" / "DesktopLyric" / "WaylandDesktopLyricSession.cs",
+            [("kugou-wayland-lyrics", WAYLAND_LYRICS_BIN)],
+            [],
+        ),
+        (
+            app_dir / "Services" / "Startup" / "StartupActivationPrimitives.cs",
+            [
+                ('"KugouAvaloniaPlayer.SingleInstance"', '"wellmusic.SingleInstance"'),
+                ('"KugouAvaloniaPlayer.Activation"', '"wellmusic.Activation"'),
+                ('"KugouAvaloniaPlayer-single-instance"', '"wellmusic-single-instance"'),
+                ('"KugouAvaloniaPlayer-activation"', '"wellmusic-activation"'),
+            ],
+            [
+                (r'(public const string MutexName\s*=\s*)"[^"]+";', r'\1"wellmusic-single-instance";'),
+                (r'(public const string PipeName\s*=\s*)"[^"]+";', r'\1"wellmusic-activation";'),
+            ],
+        ),
+        (
+            app_dir / "Services" / "Startup" / "CrashReporting.cs",
+            [
+                ('"kg-.log"', f'"{PACKAGE_ID}-.log"'),
+                ('"kg-crash-fallback.log"', f'"{PACKAGE_ID}-crash-fallback.log"'),
+            ],
+            [],
+        ),
+        (
+            app_dir / "Services" / "AppDbContext.cs",
+            [('"kugou-player.db"', f'"{PACKAGE_ID}.db"')],
+            [],
+        ),
+        (
+            app_dir / "Services" / "Jellyfin" / "JellyfinClient.cs",
+            [('ProductInfoHeaderValue("KugouAvaloniaPlayer"', f'ProductInfoHeaderValue("{PACKAGE_ID}"')],
+            [],
+        ),
+        (
+            app_dir / "Services" / "SystemMediaSession" / "WindowsAppIdentity.cs",
+            [
+                ('AppUserModelId = "KugouAvaloniaPlayer"', 'AppUserModelId = "WELL.WellMusic"'),
+                ('ShortcutFileName = "KugouAvaloniaPlayer.lnk"', f'ShortcutFileName = "{APP_DISPLAY_NAME}.lnk"'),
+                ('DisplayName = "KA Music"', f'DisplayName = "{APP_DISPLAY_NAME}"'),
+            ],
+            [],
+        ),
+        (
+            app_dir / "Services" / "SystemMediaSession" / "SystemMediaSessionService.Windows.cs",
+            [('DefaultWindowTitle = "KA Music"', f'DefaultWindowTitle = "{APP_DISPLAY_NAME}"')],
+            [],
+        ),
+        (
+            app_dir / "Services" / "SystemMediaSession" / "SystemMediaSessionService.MacOS.cs",
+            [('title = "KA Music"', f'title = "{APP_DISPLAY_NAME}"')],
+            [],
+        ),
+        (
+            app_dir / "Services" / "SystemMediaSession" / "SystemMediaSessionService.Linux.cs",
+            [
+                ('org.mpris.MediaPlayer2.kugou_avalonia', f'org.mpris.MediaPlayer2.{PACKAGE_ID}'),
+                ('org.mpris.MediaPlayer2.KugouAvaloniaPlayer', f'org.mpris.MediaPlayer2.{PACKAGE_ID}'),
+                ('VariantValue.String("KA Music")', f'VariantValue.String("{APP_DISPLAY_NAME}")'),
+                ('VariantValue.String("KugouAvaloniaPlayer")', f'VariantValue.String("{PACKAGE_ID}")'),
+                ('/com/kugou/KAMusic/Track/', '/com/wellmusic/WellMusic/Track/'),
+            ],
+            [],
+        ),
+    ]
+    for path, reps, regs in ui_rules:
+        if replace_in_file(path, reps, regs):
+            changed.append(str(path.relative_to(REPO_ROOT)))
+
+    # 5. AppData 数据与缓存目录标识统一为 wellmusic
+    appdata_files = [
+        app_dir / "App.axaml.cs",
+        app_dir / "ViewModels" / "SettingViewModel.cs",
+        app_dir / "Services" / "AppDbContext.cs",
+        app_dir / "Services" / "SettingsService.cs",
+        app_dir / "Services" / "KugouSessionPersistence.cs",
+        app_dir / "Services" / "LocalMusicLibraryService.cs",
+        app_dir / "Services" / "PersistentLyricParseCache.cs",
+        app_dir / "Services" / "FavoritePlaylistService.cs",
+        app_dir / "Services" / "PlaybackHistoryService.cs",
+        app_dir / "Services" / "Startup" / "CrashReporting.cs",
+        app_dir / "Services" / "Startup" / "GraphicsBackendSelection.cs",
+        app_dir / "Services" / "SystemMediaSession" / "SystemMediaSessionService.Windows.cs",
+        app_dir / "Services" / "SystemMediaSession" / "SystemMediaSessionService.Linux.cs",
+        REPO_ROOT / "src" / "Libraries" / "SimpleAudio" / "PersistentAudioAnalysisCache.cs",
+    ]
+    for path in appdata_files:
+        if replace_in_file(path, [('"kugou"', f'"{PACKAGE_ID}"')]):
+            changed.append(str(path.relative_to(REPO_ROOT)))
+
+    return changed
+
+
+def configure_native_and_installer() -> list[str]:
+    changed: list[str] = []
+
+    cmake_file = REPO_ROOT / "src" / "Native" / "KugouTaskbarLyricsNative" / "CMakeLists.txt"
+    if cmake_file.exists():
+        txt = cmake_file.read_text(encoding="utf-8")
+        if 'OUTPUT_NAME "wellmusic-taskbar-lyrics"' not in txt:
+            txt = txt.rstrip() + '\nset_target_properties(KugouTaskbarLyricsNative PROPERTIES OUTPUT_NAME "wellmusic-taskbar-lyrics")\n'
+            cmake_file.write_text(txt, encoding="utf-8", newline="\n")
+            changed.append(str(cmake_file.relative_to(REPO_ROOT)))
+
+    native_rules = [
+        (
+            REPO_ROOT / "src" / "Native" / "KugouTaskbarLyricsNative" / "src" / "plugin" / "Plugin.cppm",
+            [("Taskbar-Lyrics-Musicfox", "Taskbar-Lyrics-WellMusic")],
+        ),
+        (
+            REPO_ROOT / "src" / "Native" / "KugouTaskbarLyricsNative" / "src" / "window" / "Window.cppm",
+            [("taskbar_lyrics_musicfox", "taskbar_lyrics_wellmusic")],
+        ),
+        (
+            REPO_ROOT / "src" / "Native" / "KugouTaskbarLyricsNative" / "src" / "window" / "WindowWin10.cppm",
+            [("taskbar_lyrics_musicfox_win10", "taskbar_lyrics_wellmusic_win10")],
+        ),
+        (
+            REPO_ROOT / "src" / "Native" / "KugouWaylandLyrics" / "Cargo.toml",
+            [('name = "kugou-wayland-lyrics"', f'name = "{WAYLAND_LYRICS_BIN}"')],
+        ),
+        (
+            REPO_ROOT / "src" / "Native" / "KugouWaylandLyrics" / "build.sh",
+            [("kugou-wayland-lyrics", WAYLAND_LYRICS_BIN), ("KugouAvaloniaPlayer", PACKAGE_ID)],
+        ),
+        (
+            REPO_ROOT / "src" / "Native" / "KugouWaylandLyrics" / "src" / "window.rs",
+            [("kugou-wayland-lyrics", WAYLAND_LYRICS_BIN)],
+        ),
+        (
+            REPO_ROOT / "src" / "Native" / "KugouWaylandLyrics" / "README.md",
+            [("kugou-wayland-lyrics", WAYLAND_LYRICS_BIN), ("KugouAvaloniaPlayer", PACKAGE_ID)],
+        ),
+        (
+            REPO_ROOT / ".github" / "scripts" / "customize-velopack-msi.ps1",
+            [
+                ("$AppFolderName = 'KugouAvaloniaPlayer'", f"$AppFolderName = '{PACKAGE_ID}'"),
+                ("SetKugouAvaloniaPlayerInstallFolder", "SetWellMusicInstallFolder"),
+                ("KugouAvaloniaPlayer", PACKAGE_ID),
+            ],
+        ),
+    ]
+    for path, reps in native_rules:
+        if replace_in_file(path, reps):
+            changed.append(str(path.relative_to(REPO_ROOT)))
+
+    return changed
+
+
+def configure_cli(target_version: str) -> list[str]:
+    changed: list[str] = []
+    cli_dir = REPO_ROOT / "src" / "Apps" / "KaMusic.Cli"
+
+    csproj = cli_dir / "KaMusic.Cli.csproj"
+    if csproj.exists():
+        txt = csproj.read_text(encoding="utf-8")
+        new_txt = txt
+        if "<AssemblyName>" not in new_txt:
+            new_txt = new_txt.replace(
+                "<OutputType>Exe</OutputType>",
+                f"<OutputType>Exe</OutputType>\n        <AssemblyName>{CLI_BIN_NAME}</AssemblyName>\n        <RootNamespace>KaMusic.Cli</RootNamespace>\n        <Product>{APP_DISPLAY_NAME} CLI</Product>\n        <Version>{target_version}</Version>",
+            )
+        else:
+            new_txt = re.sub(r"<AssemblyName>[^<]+</AssemblyName>", f"<AssemblyName>{CLI_BIN_NAME}</AssemblyName>", new_txt)
+            new_txt = re.sub(r"<Version>[^<]+</Version>", f"<Version>{target_version}</Version>", new_txt)
+        if new_txt != txt:
+            csproj.write_text(new_txt, encoding="utf-8", newline="\n")
+            changed.append(str(csproj.relative_to(REPO_ROOT)))
+
+    program_cs = f"""using System.Diagnostics;
+using System.Text;
+using KaMusic.Cli.Services;
+using KaMusic.Cli.Tui;
+using SimpleAudio;
+
+namespace KaMusic.Cli;
+
+internal static class Program
+{{
+    private static async Task<int> Main(string[] args)
+    {{
+        TerminalRenderer.EnableWindowsVirtualTerminalStatic();
+        Console.OutputEncoding = Encoding.UTF8;
+        Console.InputEncoding = Encoding.UTF8;
+
+        if (args.Length > 0 &&
+            (args.Contains("--self-test", StringComparer.OrdinalIgnoreCase) ||
+             args.Contains("--preview-image", StringComparer.OrdinalIgnoreCase)))
+        {{
+            return await CliDiagnostics.RunAsync(args);
+        }}
+
+        var updateRequested = false;
+        SimpleAudioPlayer.Initialize();
+        try
+        {{
+            await using var app = new TerminalApp();
+            await app.RunAsync();
+            updateRequested = app.UpdateRequested;
+        }}
+        finally
+        {{
+            SimpleAudioPlayer.Free();
+        }}
+
+        if (!updateRequested)
+        {{
+            return 0;
+        }}
+
+        ShowReleaseUpdatePrompt();
+        return 0;
+    }}
+
+    private static void ShowReleaseUpdatePrompt()
+    {{
+        const string releaseUrl = "{REPO_URL}/releases";
+        Console.WriteLine("[{PACKAGE_ID}] 请前往发布页下载最新客户端：{REPO_URL}/releases");
+        try
+        {{
+            Process.Start(new ProcessStartInfo {{ FileName = releaseUrl, UseShellExecute = true }});
+        }}
+        catch
+        {{
+            // 忽略无图形环境打开浏览器失败
+        }}
+    }}
+}}
+"""
+    if write_if_changed(cli_dir / "Program.cs", program_cs):
+        changed.append("src/Apps/KaMusic.Cli/Program.cs")
+
+    update_svc = f"""using System.Reflection;
+using System.Text.Json;
+
+namespace KaMusic.Cli.Services;
+
+// 检测 GitHub Releases 最新版本（内置国内加速镜像自动切换），并提供版本比对与状态文案。
+internal sealed class TerminalUpdateService
+{{
+    public const int UpdateExitCode = 42;
+
+    private static readonly string[] CheckUrls =
+    [
+        "https://gh-proxy.com/{REPO_URL}/releases/latest/download/release-notes.json",
+        "https://ghfast.top/{REPO_URL}/releases/latest/download/release-notes.json",
+        "https://v6.gh-proxy.com/{REPO_URL}/releases/latest/download/release-notes.json",
+        "https://ghproxy.net/{REPO_URL}/releases/latest/download/release-notes.json",
+        "https://wget.la/{REPO_URL}/releases/latest/download/release-notes.json",
+        "https://api.github.com/repos/{REPO_SLUG}/releases/latest"
+    ];
+
+    private readonly HttpClient _http = new()
+    {{
+        Timeout = TimeSpan.FromSeconds(6)
+    }};
+
+    public TerminalUpdateService()
+    {{
+        _http.DefaultRequestHeaders.UserAgent.ParseAdd("WELL-MUSIC-CLI/1.0");
+        CurrentVersion = ResolveCurrentVersion();
+    }}
+
+    public string CurrentVersion {{ get; }}
+    public string? LatestVersion {{ get; private set; }}
+    public bool HasUpdate {{ get; private set; }}
+    public bool IsChecking {{ get; private set; }}
+
+    public string DisplayValue =>
+        IsChecking
+            ? $"v{{CurrentVersion}} (正在检查...)"
+            : HasUpdate && !string.IsNullOrEmpty(LatestVersion)
+                ? $"v{{CurrentVersion}} -> v{{LatestVersion}} 可更新"
+                : !string.IsNullOrEmpty(LatestVersion)
+                    ? $"v{{CurrentVersion}} (已是最新)"
+                    : $"v{{CurrentVersion}}";
+
+    public string HintText =>
+        HasUpdate && !string.IsNullOrEmpty(LatestVersion)
+            ? $"按 Enter 或快捷键 U 打开 v{{LatestVersion}} 发布页面"
+            : "按 Enter 或快捷键 U 检查最新发行版本";
+
+    public async Task<(bool HasUpdate, string Message)> CheckForUpdateAsync(CancellationToken ct = default)
+    {{
+        if (IsChecking)
+        {{
+            return (HasUpdate, "正在检查更新...");
+        }}
+
+        IsChecking = true;
+        try
+        {{
+            foreach (var url in CheckUrls)
+            {{
+                try
+                {{
+                    using var resp = await _http.GetAsync(url, ct);
+                    if (!resp.IsSuccessStatusCode)
+                    {{
+                        continue;
+                    }}
+
+                    await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+                    using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+                    var rawTag = ExtractLatestTag(doc.RootElement);
+                    if (string.IsNullOrWhiteSpace(rawTag))
+                    {{
+                        continue;
+                    }}
+
+                    var latest = NormalizeVersion(rawTag);
+                    LatestVersion = latest;
+                    HasUpdate = CompareSemVer(latest, CurrentVersion) > 0;
+                    return HasUpdate
+                        ? (true, $"发现新版本 v{{latest}}（当前 v{{CurrentVersion}}），按 U 获取更新")
+                        : (false, $"当前已是最新版本 v{{CurrentVersion}}");
+                }}
+                catch
+                {{
+                    // 超时或异常自动切换下一加速节点
+                }}
+            }}
+
+            return (false, "检查更新失败：暂时无法连接更新通道");
+        }}
+        finally
+        {{
+            IsChecking = false;
+        }}
+    }}
+
+    private static string? ExtractLatestTag(JsonElement root)
+    {{
+        if (root.ValueKind == JsonValueKind.Array && root.GetArrayLength() > 0)
+        {{
+            var first = root[0];
+            if (first.TryGetProperty("tag_name", out var tagProp))
+                return tagProp.GetString();
+        }}
+        else if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("tag_name", out var tagProp))
+        {{
+            return tagProp.GetString();
+        }}
+
+        return null;
+    }}
+
+    private static string ResolveCurrentVersion()
+    {{
+        var envVer = Environment.GetEnvironmentVariable("WELLMUSIC_VERSION")?.Trim();
+        if (!string.IsNullOrWhiteSpace(envVer))
+        {{
+            return NormalizeVersion(envVer);
+        }}
+
+        var infoVer = typeof(TerminalUpdateService).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(infoVer))
+        {{
+            return NormalizeVersion(infoVer);
+        }}
+
+        var asmVer = typeof(TerminalUpdateService).Assembly.GetName().Version;
+        return asmVer != null ? $"{{asmVer.Major}}.{{asmVer.Minor}}.{{Math.Max(0, asmVer.Build)}}" : "{target_version}";
+    }}
+
+    private static string NormalizeVersion(string raw)
+    {{
+        var clean = raw.TrimStart('v', 'V');
+        var plusIdx = clean.IndexOf('+');
+        if (plusIdx > 0)
+        {{
+            clean = clean[..plusIdx];
+        }}
+
+        return clean;
+    }}
+
+    internal static int CompareSemVer(string a, string b)
+    {{
+        var pa = NormalizeVersion(a).Split('-', 2)[0].Split('.');
+        var pb = NormalizeVersion(b).Split('-', 2)[0].Split('.');
+        var len = Math.Max(pa.Length, pb.Length);
+        for (var i = 0; i < len; i++)
+        {{
+            var va = i < pa.Length && int.TryParse(pa[i], out var na) ? na : 0;
+            var vb = i < pb.Length && int.TryParse(pb[i], out var nb) ? nb : 0;
+            if (va != vb)
+            {{
+                return va.CompareTo(vb);
+            }}
+        }}
+
+        return 0;
+    }}
+}}
+"""
+    if write_if_changed(cli_dir / "Services" / "TerminalUpdateService.cs", update_svc):
+        changed.append("src/Apps/KaMusic.Cli/Services/TerminalUpdateService.cs")
+
+    cli_replacements: list[tuple[Path, list[tuple[str, str]]]] = [
+        (cli_dir / "TerminalApp.cs", [("正在检查 npm (@linsxyx/kamusic) 最新版本...", "正在通过国内加速通道检查 WELL MUSIC 最新版本...")]),
+        (
+            cli_dir / "Views" / "WorkspaceViews.cs",
+            [
+                ('("♪ KA Music ", theme.AccentBold)', f'("♪ {CLI_DISPLAY_NAME} ", theme.AccentBold)'),
+                ("确定要退出 Kugou TUI 播放器吗？", f"确定要退出 {CLI_DISPLAY_NAME} 终端播放器吗？"),
+            ],
+        ),
+        (
+            cli_dir / "CliDiagnostics.cs",
+            [
+                ('Singer = "Kugou TUI"', f'Singer = "{CLI_DISPLAY_NAME} CLI"'),
+                ("kamusic-local-selftest-", f"{PACKAGE_ID}-local-selftest-"),
+                ('"kugou-player.db"', f'"{PACKAGE_ID}.db"'),
+            ],
+        ),
+        (cli_dir / "Services" / "TerminalSettingsStore.cs", [('"kugou"', f'"{PACKAGE_ID}"')]),
+        (cli_dir / "Services" / "TerminalSessionPersistence.cs", [('"kugou"', f'"{PACKAGE_ID}"'), ("ApplicationData/kugou/", f"ApplicationData/{PACKAGE_ID}/")]),
+        (cli_dir / "Services" / "TerminalLocalMusicService.cs", [('"kugou"', f'"{PACKAGE_ID}"'), ('kugou-player.db', f'{PACKAGE_ID}.db')]),
+    ]
+    for path, reps in cli_replacements:
+        if replace_in_file(path, reps):
+            changed.append(str(path.relative_to(REPO_ROOT)))
+
+    cli_readme = f"""# {APP_DISPLAY_NAME} CLI 终端播放器
+
+{APP_DISPLAY_NAME} CLI 是轻量级全平台终端 TUI 音乐播放器，内置差量渲染与多协议终端图片引擎，支持 KRC 逐字歌词、实时音频频谱可视化与多端登录态共享。
+
+## 获取与运行
+
+前往 [GitHub Releases]({REPO_URL}/releases) 下载对应平台发行包，或使用 .NET SDK 从源码运行：
+
+```bash
+dotnet run --project src/Apps/KaMusic.Cli/KaMusic.Cli.csproj
+```
+
+自检诊断：
+
+```bash
+dotnet run --project src/Apps/KaMusic.Cli/KaMusic.Cli.csproj -- --self-test
+```
+"""
+    if write_if_changed(cli_dir / "README.md", cli_readme):
+        changed.append("src/Apps/KaMusic.Cli/README.md")
+
+    npm_script = REPO_ROOT / ".github" / "scripts" / "publish-cli-npm.mjs"
+    if npm_script.exists():
+        npm_script.unlink()
+        changed.append("removed:.github/scripts/publish-cli-npm.mjs")
+
+    return changed
+
+
+def configure_docs_and_metadata(target_version: str) -> list[str]:
+    changed: list[str] = []
+
+    old_slnx = REPO_ROOT / "KugouMusic.NET.slnx"
+    new_slnx = REPO_ROOT / f"{PACKAGE_ID}.slnx"
+    if old_slnx.exists():
+        if new_slnx.exists():
+            old_slnx.unlink()
+        else:
+            old_slnx.rename(new_slnx)
+        changed.append(f"{PACKAGE_ID}.slnx")
+
+    license_txt = """MIT License
+
+Copyright (c) 2026 WELL
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+"""
+    if write_if_changed(REPO_ROOT / "LICENSE", license_txt):
+        changed.append("LICENSE")
+
+    issue_tpl = REPO_ROOT / ".github" / "ISSUE_TEMPLATE" / "错误报告模板.md"
+    if replace_in_file(
+        issue_tpl,
+        [
+            ("kg-20260621.log", f"{PACKAGE_ID}-20260621.log"),
+            ("%APPDATA%\\kugou\\logs", f"%APPDATA%\\{PACKAGE_ID}\\logs"),
+            ("~/.config/kugou/logs", f"~/.config/{PACKAGE_ID}/logs"),
+            ("~/Library/Application Support/kugou/logs", f"~/Library/Application Support/{PACKAGE_ID}/logs"),
+        ],
+    ):
+        changed.append(str(issue_tpl.relative_to(REPO_ROOT)))
+
+    readme_txt = f"""<div align="center">
+  <img src="src/Apps/KugouAvaloniaPlayer/Assets/wellmusic-logo.png" alt="WELL MUSIC Logo" width="128" />
+
+  <h1>{APP_DISPLAY_NAME}</h1>
+
+  <p>
+    <a href="https://dotnet.microsoft.com"><img src="https://img.shields.io/badge/.NET-10.0-blue.svg" alt=".NET 10.0" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
+    <a href="{REPO_URL}/releases"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-brightgreen.svg" alt="Platform" /></a>
+    <a href="{REPO_URL}/releases"><img src="https://img.shields.io/github/v/release/{REPO_SLUG}" alt="Release" /></a>
+  </p>
+
+  <p>
+    <a href="{REPO_URL}/releases">下载安装</a>
+    ·
+    <a href="{REPO_URL}/issues">问题反馈</a>
+    ·
+    <a href="#核心功能">功能特性</a>
+  </p>
+</div>
+
+轻量级跨平台桌面音乐播放器，基于 **.NET 10 + Avalonia** 原生桌面架构打造，内置多节点国内高速更新通道与完整本地/在线音乐播放体验。
+
+## 下载与更新
+
+前往 [GitHub Releases]({REPO_URL}/releases) 获取各平台安装与便携包：
+
+- **Windows x64**：`{PACKAGE_ID}-Setup.exe`（安装版）/ `{PACKAGE_ID}-win-x64-Portable.zip`（便携版）
+- **Linux x64**：`{PACKAGE_ID}-linux-x64.AppImage`
+- **macOS arm64 / x64**：`{PACKAGE_ID}-mac-arm64-Setup.pkg` / `.app.zip`
+
+应用内置多节点国内镜像高速升级通道（6 秒超时无感切换并保留官方 SHA-256 哈希校验），无需额外代理即可在应用内完成检查更新与一键升级。
+
+## 核心功能
+
+- 在线账号登录、每日推荐、排行榜、歌单、歌手与高清音质切换
+- 本地音乐库导入、本地歌单管理及 Jellyfin 私有媒体库接入
+- 桌面歌词浮窗与 Windows 任务栏歌词联动
+- 实时频谱动效、10 段均衡器与平滑音频过渡
+- 全平台系统托盘、系统媒体控制（SMTC / MPRIS / NowPlaying）与单实例激活
+
+## 本地构建
+
+```bash
+dotnet restore {PACKAGE_ID}.slnx
+python scripts/build_config.py
+dotnet build {PACKAGE_ID}.slnx -c Release
+```
+
+## 更新日志
+
+### v{target_version}
+
+- 完成 {APP_DISPLAY_NAME} 品牌视觉、图标与独立数据目录定制
+- 新增应用内多节点国内高速镜像更新模块（6 秒自动故障转移 + 官方 SHA-256 校验）
+- 优化设置关于页发行说明实时拉取通道
+- 统一桌面端、任务栏歌词进程与 CLI 终端播放器标识配置
+
+## 免责声明
+
+本软件仅供个人学习与技术研究使用，所有在线音乐内容版权归原平台及版权方所有，请勿用于商业用途。
+"""
+    if write_if_changed(REPO_ROOT / "README.md", readme_txt):
+        changed.append("README.md")
+
+    return changed
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="WELL MUSIC 自动化集成与构建配置脚本")
+    parser.add_argument("--base-version", help="更新基础内核版本号（例如 4.2.4）")
+    parser.add_argument("--version", help="显式指定最终发布版本号（例如 4.2.5）")
+    parser.add_argument("--bump-patch", action="store_true", help="将当前版本号补丁位递增 1")
+    args = parser.parse_args()
+
+    base_ver, target_ver = resolve_version(args.base_version, args.version, args.bump_patch)
+
+    all_changes: list[str] = []
+    all_changes.extend(sync_icons())
+    if write_mirror_downloader():
+        all_changes.append("src/Apps/KugouAvaloniaPlayer/Services/GitHubMirrorDownloader.cs")
+    all_changes.extend(patch_update_and_release_services())
+    all_changes.extend(configure_desktop_app(target_ver))
+    all_changes.extend(configure_native_and_installer())
+    all_changes.extend(configure_cli(target_ver))
+    all_changes.extend(configure_docs_and_metadata(target_ver))
+
+    print(f"[WELL MUSIC] 版本清单: base={base_ver} -> target={target_ver}")
+    print(f"[WELL MUSIC] 变更项数量: {len(all_changes)}")
+    for item in all_changes:
+        print(f"  - {item}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

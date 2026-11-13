@@ -1,0 +1,35 @@
+name: WELL MUSIC CLI 构建
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build_cli:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: macos-latest
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 发布 CLI 客户端 (${{ matrix.rid }})
+        run: |
+          dotnet publish src/Apps/KaMusic.Cli/KaMusic.Cli.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o ./publish-cli-${{ matrix.rid }}
+
+      - name: 上传 CLI 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-${{ matrix.rid }}
+          path: ./publish-cli-${{ matrix.rid }}/*
