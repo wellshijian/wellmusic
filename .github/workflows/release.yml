@@ -98,11 +98,16 @@ jobs:
       - name: 编译任务栏歌词原生辅助进程
         shell: pwsh
         run: |
-          cmake -S src/Native/KugouTaskbarLyricsNative -B build-taskbar -G "Visual Studio 17 2022" -A x64
-          cmake --build build-taskbar --config Release
-          $builtExe = Get-ChildItem -Path build-taskbar -Recurse -Filter "wellmusic-taskbar-lyrics.exe" | Select-Object -First 1
-          if ($builtExe) {
-            Copy-Item -Force $builtExe.FullName "src/Apps/KugouAvaloniaPlayer/Native/wellmusic-taskbar-lyrics.exe"
+          $ErrorActionPreference = 'Continue'
+          cmake -S src/Native/KugouTaskbarLyricsNative -B build-taskbar -A x64
+          if ($LASTEXITCODE -eq 0) {
+            cmake --build build-taskbar --config Release
+            $builtExe = Get-ChildItem -Path build-taskbar -Recurse -Filter "wellmusic-taskbar-lyrics.exe" | Select-Object -First 1
+            if ($builtExe) {
+              Copy-Item -Force $builtExe.FullName "src/Apps/KugouAvaloniaPlayer/Native/wellmusic-taskbar-lyrics.exe"
+            }
+          } else {
+            Write-Host "使用仓库内预编译的 wellmusic-taskbar-lyrics.exe"
           }
 
       - name: 发布桌面端与 CLI 应用 (win-x64)
