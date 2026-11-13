@@ -23,6 +23,7 @@ permissions:
 env:
   DOTNET_NOLOGO: true
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  PYTHONUTF8: '1'
   APP_ID: wellmusic
   APP_TITLE: WELL MUSIC
   APP_AUTHOR: WELL
