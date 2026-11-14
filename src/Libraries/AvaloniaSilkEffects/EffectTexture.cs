@@ -1,31 +1,27 @@
 using System.Numerics;
-using AvaloniaSilkEffects.Gpu;
+using Silk.NET.OpenGL;
 
 namespace AvaloniaSilkEffects;
 
 public sealed class EffectTexture : IDisposable
 {
-    private readonly EffectGpuResources _resources;
+    private readonly GL _gl;
     private bool _disposed;
 
-    internal EffectTexture(GpuDevice device, GpuTexture texture, Vector2 logicalSize)
+    internal EffectTexture(GL gl, uint handle, int width, int height, Vector2 logicalSize, bool mipmaps = false)
     {
-        _resources = device.Resources;
-        Gpu = texture;
-        Width = texture.Width;
-        Height = texture.Height;
+        _gl = gl;
+        Handle = handle;
+        Width = width;
+        Height = height;
         LogicalSize = logicalSize;
-        EstimatedBytes = EffectGpuResources.RgbaBytes(Width, Height, texture.Filter == GpuFilter.LinearMipmap);
-        _resources.Texture(texture.Id, EstimatedBytes);
-        _resources.Uploaded((long)Width * Height * 4);
+        var resources = EffectGpuResources.For(gl);
+        EstimatedBytes = EffectGpuResources.RgbaBytes(width, height, mipmaps);
+        resources.Texture(handle, EstimatedBytes);
+        resources.Uploaded((long)width * height * 4);
     }
 
-    /// <summary>Uploads tightly packed, premultiplied RGBA8 rows (top row first).</summary>
-    internal static EffectTexture Upload(GpuDevice device, ReadOnlySpan<byte> rgba, int width, int height,
-        Vector2 logicalSize, GpuFilter filter = GpuFilter.Linear) =>
-        new(device, device.CreateTexture(width, height, rgba, filter), logicalSize);
-
-    internal GpuTexture Gpu { get; }
+    public uint Handle { get; }
     public int Width { get; }
     public int Height { get; }
     public Vector2 LogicalSize { get; }
@@ -36,8 +32,7 @@ public sealed class EffectTexture : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        Gpu.Abandon();
-        _resources.ReleaseTexture(Gpu.Id);
+        EffectGpuResources.For(_gl).ReleaseTexture(Handle);
     }
 
     public void Dispose()
@@ -45,8 +40,8 @@ public sealed class EffectTexture : IDisposable
         if (_disposed)
             return;
         _disposed = true;
-        Gpu.Dispose();
-        _resources.ReleaseTexture(Gpu.Id);
+        _gl.DeleteTexture(Handle);
+        EffectGpuResources.For(_gl).ReleaseTexture(Handle);
     }
 }
 

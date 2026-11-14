@@ -374,12 +374,4 @@ FodyWeavers.xsd
 *.db-wal
 
 .idea/
-wellmusic.slnx.DotSettings.user
-
-# Local packaged artifacts
-/dist/
-/publish/
-/wellmusic-Setup.exe
-/wellmusic-portable.zip
-/*.msi
-/*.nupkg
+KugouMusic.NET.sln.DotSettings.user
