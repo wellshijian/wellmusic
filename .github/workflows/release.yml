@@ -39,6 +39,8 @@ jobs:
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: 解析发布版本号与更新日志
         id: meta
@@ -79,6 +81,8 @@ jobs:
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: 配置 Python 环境
         uses: actions/setup-python@v5
@@ -117,10 +121,12 @@ jobs:
             -c Release -r win-x64 --self-contained true `
             -p:BUILD_VERSION="${{ needs.prepare.outputs.version }}" `
             -o publish/win-x64
-          dotnet publish src/Apps/KaMusic.Cli/KaMusic.Cli.csproj `
-            -c Release -r win-x64 --self-contained true `
-            -p:Version="${{ needs.prepare.outputs.version }}" `
-            -o publish/cli-win-x64
+          if (Test-Path "src/Apps/KaMusic.Cli/KaMusic.Cli.csproj") {
+            dotnet publish src/Apps/KaMusic.Cli/KaMusic.Cli.csproj `
+              -c Release -r win-x64 --self-contained true `
+              -p:Version="${{ needs.prepare.outputs.version }}" `
+              -o publish/cli-win-x64
+          }
 
       - name: 打包 Windows 安装程序、MSI 与便携版
         shell: pwsh
@@ -155,7 +161,9 @@ jobs:
           if ($portable -and $portable.Name -ne "wellmusic-win-x64-Portable.zip") {
             Copy-Item -Force $portable.FullName "./upload-win/wellmusic-win-x64-Portable.zip"
           }
-          Compress-Archive -Path ./publish/cli-win-x64/* -DestinationPath ./upload-win/wellmusic-cli-win-x64.zip -Force
+          if (Test-Path "./publish/cli-win-x64") {
+            Compress-Archive -Path ./publish/cli-win-x64/* -DestinationPath ./upload-win/wellmusic-cli-win-x64.zip -Force
+          }
 
       - name: 上传 Windows 构建产物
         uses: actions/upload-artifact@v4
@@ -175,6 +183,8 @@ jobs:
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: 配置 Python 环境
         uses: actions/setup-python@v5
@@ -197,10 +207,12 @@ jobs:
             -c Release -r ${{ matrix.rid }} --self-contained true \
             -p:BUILD_VERSION="${{ needs.prepare.outputs.version }}" \
             -o publish/${{ matrix.rid }}
-          dotnet publish src/Apps/KaMusic.Cli/KaMusic.Cli.csproj \
-            -c Release -r ${{ matrix.rid }} --self-contained true \
-            -p:Version="${{ needs.prepare.outputs.version }}" \
-            -o publish/cli-${{ matrix.rid }}
+          if [ -f "src/Apps/KaMusic.Cli/KaMusic.Cli.csproj" ]; then
+            dotnet publish src/Apps/KaMusic.Cli/KaMusic.Cli.csproj \
+              -c Release -r ${{ matrix.rid }} --self-contained true \
+              -p:Version="${{ needs.prepare.outputs.version }}" \
+              -o publish/cli-${{ matrix.rid }}
+          fi
 
       - name: 打包 Linux 发行产物 (${{ matrix.rid }})
         run: |
@@ -223,7 +235,9 @@ jobs:
           else
             tar -C ./publish/linux-arm64 -czf "upload-linux/${APP_ID}-linux-arm64.tar.gz" .
           fi
-          tar -C "./publish/cli-${{ matrix.rid }}" -czf "upload-linux/${APP_ID}-cli-${{ matrix.rid }}.tar.gz" .
+          if [ -d "./publish/cli-${{ matrix.rid }}" ]; then
+            tar -C "./publish/cli-${{ matrix.rid }}" -czf "upload-linux/${APP_ID}-cli-${{ matrix.rid }}.tar.gz" .
+          fi
 
       - name: 上传 Linux 构建产物
         uses: actions/upload-artifact@v4
@@ -243,6 +257,8 @@ jobs:
     steps:
       - name: 检出仓库代码
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: 配置 Python 环境
         uses: actions/setup-python@v5
