@@ -129,16 +129,10 @@ public partial class PlayerViewModel
                 !sourceInfo.Success || string.IsNullOrWhiteSpace(sourceInfo.Source))
                 return;
 
-            var normalizationGain = await _audioEffectsService.ResolveNormalizationGainAsync(
-                sourceInfo.Source,
-                sourceInfo.IsLocal,
-                nextSong.DurationSeconds,
-                linkedCts.Token);
-
             if (!await _playbackCoordinator.PrepareNextAsync(
                     sourceInfo.Source,
                     nextSong.Name,
-                    normalizationGain,
+                    normalizationGain: 1.0f,
                     GetAudioLoadTimeout(sourceInfo.IsLocal),
                     linkedCts.Token))
             {
@@ -146,18 +140,37 @@ public partial class PlayerViewModel
                 return;
             }
 
+            var preparedSource = _player.PreparedSource ?? sourceInfo.Source;
+            var preparedIsLocal = sourceInfo.IsLocal ||
+                                  (!RemoteAudioCache.IsHttpUrl(preparedSource) && File.Exists(preparedSource));
+            var hasCachedGain = _audioEffectsService.TryGetCachedNormalizationGain(
+                preparedSource,
+                preparedIsLocal,
+                out var cachedGain);
+            _player.SetPreparedNormalizationGain(cachedGain);
             _prepareFailureSongKey = null;
             _preparedNextSong = nextSong;
-            _preparedNextSource = sourceInfo.Source;
+            _preparedNextSource = preparedSource;
             _preparedNextIsLocal = sourceInfo.IsLocal;
             PreparedNextCover = nextSong.Cover;
             _preparedNextTrack = new PreparedTrack
             {
                 Id = nextSongKey,
-                Source = sourceInfo.Source,
-                IsLocal = sourceInfo.IsLocal,
+                Source = preparedSource,
+                IsLocal = preparedIsLocal,
                 DurationSeconds = nextSong.DurationSeconds
             };
+
+            if (!hasCachedGain && !_player.IsPreparedLiveStream)
+            {
+                _ = ApplyPreparedNormalizationInBackgroundAsync(
+                    requestVersion,
+                    nextSong,
+                    preparedSource,
+                    preparedIsLocal,
+                    nextSong.DurationSeconds,
+                    transitionCts.Token);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -173,12 +186,45 @@ public partial class PlayerViewModel
         }
     }
 
+    private async Task ApplyPreparedNormalizationInBackgroundAsync(
+        int requestVersion,
+        SongItem nextSong,
+        string source,
+        bool isLocal,
+        double durationSeconds,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var gain = await _audioEffectsService.ResolveNormalizationGainAsync(
+                source,
+                isLocal,
+                durationSeconds,
+                cancellationToken);
+            if (requestVersion != _playRequestVersion ||
+                cancellationToken.IsCancellationRequested ||
+                _autoTransitionStarted ||
+                _preparedNextSong != nextSong)
+                return;
+
+            _player.SetPreparedNormalizationGain(gain);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "后台应用预加载歌曲音量平衡失败");
+        }
+    }
+
     private async Task EnsureTransitionAnalysisAsync(int requestVersion, CancellationToken cancellationToken)
     {
         var preparedNextTrack = _preparedNextTrack;
         var preparedNextSong = _preparedNextSong;
-        if (_autoTransitionStarted || _isAnalyzingTransition || _player.IsCrossfading || preparedNextTrack == null ||
-            preparedNextSong == null)
+        if (_autoTransitionStarted || _isAnalyzingTransition || _player.IsCrossfading ||
+            _player.IsActiveLiveStream || _player.IsPreparedLiveStream ||
+            preparedNextTrack == null || preparedNextSong == null)
             return;
 
         var nextSongKey = BuildSongTransitionKey(preparedNextSong);
@@ -199,12 +245,14 @@ public partial class PlayerViewModel
             var transitionCts = EnsureTransitionCancellation();
             using var linkedCts =
                 CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, transitionCts.Token);
+            var currentIsLocal = (!string.IsNullOrWhiteSpace(currentSong.LocalFilePath) &&
+                                  File.Exists(currentSong.LocalFilePath)) ||
+                                 (!RemoteAudioCache.IsHttpUrl(currentSource) && File.Exists(currentSource));
             var currentTrack = new PreparedTrack
             {
                 Id = BuildSongTransitionKey(currentSong),
                 Source = currentSource,
-                IsLocal = !string.IsNullOrWhiteSpace(currentSong.LocalFilePath) &&
-                          File.Exists(currentSong.LocalFilePath),
+                IsLocal = currentIsLocal,
                 DurationSeconds = TotalDurationSeconds,
                 TailMetrics = BuildTailPlaybackMetrics()
             };

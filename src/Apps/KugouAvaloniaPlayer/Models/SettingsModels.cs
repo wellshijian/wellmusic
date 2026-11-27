@@ -1,8 +1,32 @@
 using System.Collections.Generic;
 using KuGou.Net.Abstractions;
 using KugouAvaloniaPlayer.Services.DesktopLyric;
+using SimpleAudio;
 
 namespace KugouAvaloniaPlayer.Models;
+
+// 多声道输出适配模式下拉选项。
+public sealed record AudioChannelModeOption(AudioChannelMode Mode, string Label)
+{
+    public static AudioChannelModeOption[] Options { get; } =
+    [
+        new(AudioChannelMode.Auto, "自动适配设备"),
+        new(AudioChannelMode.HeadphoneSpatial, "耳机空间环绕 (3D)"),
+        new(AudioChannelMode.ForceStereo, "强制立体声 (2.0)"),
+        new(AudioChannelMode.Passthrough, "多声道直出")
+    ];
+
+    public static AudioChannelModeOption Find(AudioChannelMode mode)
+    {
+        foreach (var option in Options)
+        {
+            if (option.Mode == mode)
+                return option;
+        }
+
+        return Options[0];
+    }
+}
 
 public enum PlayMode
 {
@@ -184,6 +208,8 @@ public class AppSettings
     public string? LastJellyfinServerFingerprint { get; set; }
     public bool AutoCheckUpdate { get; set; } = true;
     public bool LinuxUseFullWindowDecorations { get; set; }
+    /// <summary>强制合成器使用 OpenGL 系列后端（跳过 Vulkan / Metal），默认开启，重启后生效；启动时由 GraphicsBackendSelection 提前读取。</summary>
+    public bool PreferOpenGlRendering { get; set; } = true;
     public bool UseCustomBackgroundImage { get; set; }
     public string? CustomBackgroundImagePath { get; set; }
     public double CustomBackgroundImageOpacity { get; set; } = 0.35;
@@ -217,6 +243,8 @@ public class AppSettings
     public string TaskbarLyricsPlayedColor { get; set; } = "#FF268EEB";
 
     public int AudioOutputDeviceId { get; set; } = SystemDefaultAudioOutputDeviceId;
+
+    public AudioChannelMode AudioChannelMode { get; set; } = AudioChannelMode.Auto;
 
     public float MusicVolume { get; set; } = 0.8f;
 

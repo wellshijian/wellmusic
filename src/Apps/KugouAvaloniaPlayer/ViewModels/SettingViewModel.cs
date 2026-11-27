@@ -72,6 +72,8 @@ public partial class SettingViewModel : PageViewModelBase
 
     [ObservableProperty] public partial bool LinuxUseFullWindowDecorations { get; set; }
 
+    [ObservableProperty] public partial bool PreferOpenGlRendering { get; set; }
+
     [ObservableProperty] public partial UiScaleOption SelectedUiScaleOption { get; set; } = UiScale.Options[0];
 
     [ObservableProperty]
@@ -166,6 +168,11 @@ public partial class SettingViewModel : PageViewModelBase
 
     [ObservableProperty] public partial AudioOutputDevice? SelectedOutputDevice { get; set; }
 
+    [ObservableProperty] public partial AudioChannelModeOption SelectedAudioChannelMode { get; set; } =
+        AudioChannelModeOption.Options[0];
+
+    [ObservableProperty] public partial string CurrentDeviceChannelSummary { get; set; } = string.Empty;
+
     [ObservableProperty] public partial string PlayPageSelectedLyricAlignment { get; set; } = LyricAlignmentCenter;
 
     [ObservableProperty] public partial string PlayPageSelectedLyricColorMode { get; set; } = LyricColorModeDefault;
@@ -227,6 +234,7 @@ public partial class SettingViewModel : PageViewModelBase
             AutoCheckUpdate = SettingsManager.Settings.AutoCheckUpdate;
             SelectedAppFontFamily = AppFontService.FormatGlobalFontSelection(LyricFontFamilyOptions);
             SelectedUiScaleOption = UiScale.FindOption(SettingsManager.Settings.UiScale);
+            PreferOpenGlRendering = SettingsManager.Settings.PreferOpenGlRendering;
 #if KUGOU_LINUX
             LinuxUseFullWindowDecorations = SettingsManager.Settings.LinuxUseFullWindowDecorations;
 #endif
@@ -244,6 +252,8 @@ public partial class SettingViewModel : PageViewModelBase
             EnableNowPlayingVisualizer = SettingsManager.Settings.EnableNowPlayingVisualizer;
             UseLightweightNowPlayingLyricScroll = SettingsManager.Settings.UseLightweightNowPlayingLyricScroll;
             RefreshOutputDeviceOptions(SettingsManager.Settings.AudioOutputDeviceId);
+            SelectedAudioChannelMode = AudioChannelModeOption.Find(SettingsManager.Settings.AudioChannelMode);
+            RefreshDeviceChannelSummary();
             DesktopLyricDoubleLineEnabled = SettingsManager.Settings.DesktopLyricDoubleLineEnabled;
             EnableNativeDesktopLyrics = SettingsManager.Settings.EnableNativeDesktopLyrics;
             WaylandDesktopLyricOverFullscreen = SettingsManager.Settings.WaylandDesktopLyricOverFullscreen;
@@ -345,6 +355,7 @@ public partial class SettingViewModel : PageViewModelBase
     public string[] AppFontFamilyOptions { get; }
 
     public UiScaleOption[] UiScaleOptions => UiScale.Options;
+    public AudioChannelModeOption[] AudioChannelModeOptions => AudioChannelModeOption.Options;
     public GlobalShortcutItemViewModel[] ShortcutItems { get; }
     public ObservableCollection<ReleaseNoteItemViewModel> RecentReleaseNotes { get; } = [];
     public ObservableCollection<AudioOutputDevice> OutputDeviceOptions { get; } = [];
@@ -636,6 +647,15 @@ public partial class SettingViewModel : PageViewModelBase
         _mainWindowService.ApplyUiScale();
     }
 
+    // 渲染后端在 Avalonia 初始化前确定，这里只持久化，重启后由 GraphicsBackendSelection 读取生效。
+    partial void OnPreferOpenGlRenderingChanged(bool value)
+    {
+        if (_isApplyingSettingsSnapshot) return;
+
+        SettingsManager.Settings.PreferOpenGlRendering = value;
+        SettingsManager.Save();
+    }
+
 #if KUGOU_LINUX
     partial void OnLinuxUseFullWindowDecorationsChanged(bool value)
     {
@@ -747,6 +767,7 @@ public partial class SettingViewModel : PageViewModelBase
             _lastAppliedOutputDeviceId = value.DeviceId;
             SettingsManager.Settings.AudioOutputDeviceId = value.DeviceId;
             SettingsManager.Save();
+            RefreshDeviceChannelSummary();
             return;
         }
 
@@ -756,9 +777,35 @@ public partial class SettingViewModel : PageViewModelBase
             _lastAppliedOutputDeviceId = AppSettings.SystemDefaultAudioOutputDeviceId;
             SettingsManager.Settings.AudioOutputDeviceId = AppSettings.SystemDefaultAudioOutputDeviceId;
             SettingsManager.Save();
+            RefreshDeviceChannelSummary();
         }
 
         SelectOutputDeviceSilently(_lastAppliedOutputDeviceId);
+    }
+
+    partial void OnSelectedAudioChannelModeChanged(AudioChannelModeOption value)
+    {
+        if (_isApplyingSettingsSnapshot || value == null) return;
+
+        SettingsManager.Settings.AudioChannelMode = value.Mode;
+        SettingsManager.Save();
+        Player.SetChannelMode(value.Mode);
+        RefreshDeviceChannelSummary();
+    }
+
+    private void RefreshDeviceChannelSummary()
+    {
+        var speakers = SimpleAudioPlayer.GetCurrentOutputDeviceSpeakerCount();
+        var mode = SelectedAudioChannelMode?.Mode ?? SettingsManager.Settings.AudioChannelMode;
+        CurrentDeviceChannelSummary = mode switch
+        {
+            AudioChannelMode.HeadphoneSpatial => $"当前输出设备支持 {speakers} 声道，多声道曲目将通过双耳 HRTF 虚拟环绕渲染出 3D 方位感。",
+            AudioChannelMode.ForceStereo => $"当前输出设备支持 {speakers} 声道，多声道曲目将统一混音为立体声输出。",
+            AudioChannelMode.Passthrough => speakers <= 2
+                ? $"当前输出设备仅报告 {speakers} 声道，直出模式可能导致部分驱动截断额外声道（耳机推荐改用“耳机空间环绕”）。"
+                : $"当前输出设备支持 {speakers} 声道，优先保留多声道原样直出（最高 7.1）。",
+            _ => $"当前输出设备支持 {speakers} 声道，多声道曲目将自动适配设备拓扑。"
+        };
     }
 
     partial void OnUseLightweightNowPlayingLyricScrollChanged(bool value)
@@ -1078,10 +1125,12 @@ public partial class SettingViewModel : PageViewModelBase
             SettingsManager.Settings.AudioOutputDeviceId = AppSettings.SystemDefaultAudioOutputDeviceId;
             SettingsManager.Save();
             ApplySavedOutputDevice();
+            RefreshDeviceChannelSummary();
             return;
         }
 
         OutputDeviceStatus = "输出设备列表已刷新。";
+        RefreshDeviceChannelSummary();
     }
 
     [RelayCommand]
@@ -1149,6 +1198,7 @@ public partial class SettingViewModel : PageViewModelBase
             AutoCheckUpdate = SettingsManager.Settings.AutoCheckUpdate;
             SelectedAppFontFamily = AppFontService.FormatGlobalFontSelection(LyricFontFamilyOptions);
             SelectedUiScaleOption = UiScale.FindOption(SettingsManager.Settings.UiScale);
+            PreferOpenGlRendering = SettingsManager.Settings.PreferOpenGlRendering;
             UseCustomBackgroundImage = SettingsManager.Settings.UseCustomBackgroundImage;
             CustomBackgroundImagePath = SettingsManager.Settings.CustomBackgroundImagePath;
             CustomBackgroundImageOpacity = Math.Clamp(SettingsManager.Settings.CustomBackgroundImageOpacity, 0.1, 1.0);
@@ -1162,6 +1212,8 @@ public partial class SettingViewModel : PageViewModelBase
             EnableNowPlayingVisualizer = SettingsManager.Settings.EnableNowPlayingVisualizer;
             UseLightweightNowPlayingLyricScroll = SettingsManager.Settings.UseLightweightNowPlayingLyricScroll;
             RefreshOutputDeviceOptions(SettingsManager.Settings.AudioOutputDeviceId);
+            SelectedAudioChannelMode = AudioChannelModeOption.Find(SettingsManager.Settings.AudioChannelMode);
+            RefreshDeviceChannelSummary();
             DesktopLyricDoubleLineEnabled = SettingsManager.Settings.DesktopLyricDoubleLineEnabled;
             EnableNativeDesktopLyrics = SettingsManager.Settings.EnableNativeDesktopLyrics;
             WaylandDesktopLyricOverFullscreen = SettingsManager.Settings.WaylandDesktopLyricOverFullscreen;
@@ -1200,7 +1252,9 @@ public partial class SettingViewModel : PageViewModelBase
         Player.SetVolumeNormalizationEnabled(EnableVolumeNormalization);
         Player.SetSeamlessTransitionEnabled(EnableSeamlessTransition);
         Player.SetNowPlayingVisualizerEnabled(EnableNowPlayingVisualizer);
+        Player.SetChannelMode(SelectedAudioChannelMode.Mode);
         ApplySavedOutputDevice();
+        RefreshDeviceChannelSummary();
         _eqSettingsViewModel.ReloadFromSettings();
 
         var shortcutApplyResult = _globalShortcutService.TryApplySettings(SettingsManager.Settings.GlobalShortcuts);

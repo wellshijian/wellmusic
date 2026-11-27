@@ -30,6 +30,7 @@
         <StyleInclude Source="avares://AvaloniaLyrics/Themes/AvaloniaLyrics.axaml" />
         <StyleInclude Source="avares://wellmusic/Styles/SongListStyles.axaml" />
         <StyleInclude Source="avares://wellmusic/Styles/MediaCardStyles.axaml" />
+        <StyleInclude Source="avares://wellmusic/Styles/NowPlayingGlassStyles.axaml" />
     </Application.Styles>
 
     <Application.Resources>

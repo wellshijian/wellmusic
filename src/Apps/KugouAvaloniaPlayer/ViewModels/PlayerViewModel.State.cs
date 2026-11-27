@@ -48,7 +48,11 @@ public partial class PlayerViewModel
             ResetTransitionPipeline(false);
         }
 
-        if (!IsSeamlessTransitionEnabled || _player.IsCrossfading || IsSwitchingQuality)
+        if (!IsSeamlessTransitionEnabled ||
+            _player.IsCrossfading ||
+            _player.IsActiveLiveStream ||
+            TotalDurationSeconds <= 0 ||
+            IsSwitchingQuality)
             return;
 
         var requestVersion = _playRequestVersion;
@@ -286,6 +290,11 @@ public partial class PlayerViewModel
         return _player.SetOutputDevice(deviceId);
     }
 
+    public void SetChannelMode(AudioChannelMode mode)
+    {
+        _player.SetChannelMode(mode);
+    }
+
     public async Task<bool> SwitchQualityAsync(string? quality)
     {
         if (string.IsNullOrWhiteSpace(quality) || !QualityOptions.Contains(quality, StringComparer.OrdinalIgnoreCase))
@@ -350,15 +359,10 @@ public partial class PlayerViewModel
             _playbackTimer.Stop();
             _player.Stop();
 
-            var normalizationGain = await _audioEffectsService.ResolveNormalizationGainAsync(
-                sourceInfo.Source,
-                sourceInfo.IsLocal,
-                currentSong.DurationSeconds,
-                currentLoadCts.Token);
             var loadSuccess = await _playbackCoordinator.LoadAsync(
                 sourceInfo.Source,
                 currentSong.Name,
-                normalizationGain,
+                normalizationGain: 1.0f,
                 GetAudioLoadTimeout(sourceInfo.IsLocal),
                 currentLoadCts.Token);
             if (!loadSuccess)
@@ -372,6 +376,13 @@ public partial class PlayerViewModel
                     .Queue();
                 return false;
             }
+
+            var activeSource = _player.ActiveSource ?? sourceInfo.Source;
+            var hasCachedGain = _audioEffectsService.TryGetCachedNormalizationGain(
+                activeSource,
+                sourceInfo.IsLocal,
+                out var cachedGain);
+            _player.SetActiveNormalizationGain(cachedGain);
 
             MusicQuality = quality;
             _player.SetVolume(MusicVolume);
@@ -393,6 +404,16 @@ public partial class PlayerViewModel
             else
             {
                 IsPlayingAudio = false;
+            }
+
+            if (!hasCachedGain && !_player.IsActiveLiveStream)
+            {
+                _ = ApplyActiveNormalizationInBackgroundAsync(
+                    _playRequestVersion,
+                    activeSource,
+                    sourceInfo.IsLocal,
+                    currentSong.DurationSeconds,
+                    currentLoadCts.Token);
             }
 
             return true;

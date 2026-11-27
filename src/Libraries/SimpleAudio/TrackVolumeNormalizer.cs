@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using ManagedBass;
 using ManagedBass.Loud;
+using SimpleAudio.Codecs;
 
 namespace SimpleAudio;
 
@@ -11,8 +13,35 @@ public static class TrackVolumeNormalizer
     internal const float MinNormalizationGain = 0f;
     internal const float MaxNormalizationGain = 4.0f;
     private const int MeasurementReadBufferLength = 16 * 1024;
+    private const int MaxGainCacheEntries = 128;
     private static readonly float MaxTruePeakLinear = MathF.Pow(10f, TargetTruePeakDbtp / 20f);
     private static readonly ConcurrentDictionary<string, Lazy<Task<float>>> GainCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public static bool TryGetCachedGain(string source, bool isLocal, out float gain)
+    {
+        gain = 1.0f;
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return false;
+        }
+
+        if (!isLocal && RemoteAudioCache.IsKnownLiveStream(source))
+        {
+            return true;
+        }
+
+        var cacheKey = PersistentAudioAnalysisCache.GetNormalizationGainMemoryKey(source, isLocal)
+                       ?? source;
+        if (GainCache.TryGetValue(cacheKey, out var lazy) &&
+            lazy.IsValueCreated &&
+            lazy.Value.IsCompletedSuccessfully)
+        {
+            gain = lazy.Value.Result;
+            return true;
+        }
+
+        return PersistentAudioAnalysisCache.TryLoadNormalizationGain(source, isLocal, out gain);
+    }
 
     public static Task<float> EstimateGainAsync(
         string source,
@@ -25,8 +54,18 @@ public static class TrackVolumeNormalizer
             return Task.FromResult(1.0f);
         }
 
+        if (!isLocal && RemoteAudioCache.IsKnownLiveStream(source))
+        {
+            return Task.FromResult(1.0f);
+        }
+
         var cacheKey = PersistentAudioAnalysisCache.GetNormalizationGainMemoryKey(source, isLocal)
                        ?? source;
+        if (GainCache.Count > MaxGainCacheEntries)
+        {
+            GainCache.Clear();
+        }
+
         var lazy = GainCache.GetOrAdd(cacheKey, _ => new Lazy<Task<float>>(
             () => EstimateGainInternalAsync(source, isLocal, durationSeconds, cancellationToken),
             LazyThreadSafetyMode.ExecutionAndPublication));
@@ -47,28 +86,53 @@ public static class TrackVolumeNormalizer
         }
     }
 
-    private static Task<float> EstimateGainInternalAsync(
+    private static async Task<float> EstimateGainInternalAsync(
         string source,
         bool isLocal,
         double durationSeconds,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (PersistentAudioAnalysisCache.TryLoadNormalizationGain(source, isLocal, out var cachedGain))
+        if (!isLocal && RemoteAudioCache.IsKnownLiveStream(source))
         {
-            return Task.FromResult(cachedGain);
+            return 1.0f;
         }
 
-        return Task.Run(() =>
+        if (PersistentAudioAnalysisCache.TryLoadNormalizationGain(source, isLocal, out var cachedGain))
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            return cachedGain;
+        }
 
-            var handle = CreateDecodeStream(source, isLocal, BassFlags.Decode | BassFlags.Float | BassFlags.Prescan);
-            if (handle == 0)
+        var effectiveSource = source;
+        var effectiveIsLocal = isLocal;
+        if (!effectiveIsLocal && RemoteAudioCache.IsHttpUrl(effectiveSource))
+        {
+            var resolved = await RemoteAudioCache
+                .ResolveCompletedFileAsync(effectiveSource, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(resolved) || !File.Exists(resolved))
             {
                 return 1.0f;
             }
 
+            effectiveSource = resolved;
+            effectiveIsLocal = true;
+        }
+
+        return await Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            using var opened = BassStreamOpener.OpenForAnalysis(
+                effectiveSource,
+                effectiveIsLocal,
+                BassFlags.Decode | BassFlags.Float | BassFlags.Prescan);
+            if (!opened.IsSuccess)
+            {
+                return 1.0f;
+            }
+
+            var handle = opened.Handle;
             var loudHandle = 0;
             try
             {
@@ -112,10 +176,8 @@ public static class TrackVolumeNormalizer
                 {
                     BassLoud.Stop(loudHandle);
                 }
-
-                Bass.StreamFree(handle);
             }
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     private static float CalculateGainFromLufs(float integratedLufs)
@@ -143,33 +205,23 @@ public static class TrackVolumeNormalizer
 
     private static void DrainDecodeStream(int handle, CancellationToken cancellationToken)
     {
-        var buffer = new float[MeasurementReadBufferLength];
-        while (true)
+        var buffer = ArrayPool<float>.Shared.Rent(MeasurementReadBufferLength);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var bytesRead = Bass.ChannelGetData(handle, buffer, buffer.Length * sizeof(float) | (int)DataFlags.Float);
-            if (bytesRead <= 0)
+            while (true)
             {
-                break;
+                cancellationToken.ThrowIfCancellationRequested();
+                var bytesRead = Bass.ChannelGetData(handle, buffer, MeasurementReadBufferLength * sizeof(float) | (int)DataFlags.Float);
+                if (bytesRead <= 0)
+                {
+                    break;
+                }
             }
         }
-    }
-
-    private static int CreateDecodeStream(string source, bool isLocal, BassFlags flags)
-    {
-        if (!isLocal && source.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        finally
         {
-            return Bass.CreateStream(source, 0, flags, null, IntPtr.Zero);
+            ArrayPool<float>.Shared.Return(buffer);
         }
-
-        if (File.Exists(source))
-        {
-            return Bass.CreateStream(source, 0, 0, flags);
-        }
-
-        return source.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-            ? Bass.CreateStream(source, 0, flags, null, IntPtr.Zero)
-            : 0;
     }
 
     private static double GetDurationSeconds(int handle)

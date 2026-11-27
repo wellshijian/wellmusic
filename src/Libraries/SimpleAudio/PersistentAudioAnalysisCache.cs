@@ -269,10 +269,19 @@ internal static class PersistentAudioAnalysisCache
     private static bool TryCreateLocalIdentity(string source, bool isLocal, int schemaVersion, out SourceIdentity identity)
     {
         identity = default;
-        if (string.IsNullOrWhiteSpace(source) ||
-            (!isLocal && source.StartsWith("http", StringComparison.OrdinalIgnoreCase)))
+        if (string.IsNullOrWhiteSpace(source))
         {
             return false;
+        }
+
+        if (!isLocal && RemoteAudioCache.IsHttpUrl(source))
+        {
+            if (RemoteAudioCache.IsKnownLiveStream(source))
+            {
+                return false;
+            }
+
+            return TryCreateRemoteStableIdentity(RemoteAudioCache.ComputeCacheKey(source), schemaVersion, out identity);
         }
 
         try
@@ -283,6 +292,11 @@ internal static class PersistentAudioAnalysisCache
             }
 
             var fullPath = Path.GetFullPath(source);
+            if (RemoteAudioCache.TryGetStableCacheKeyForTempFile(fullPath, out var stableKey))
+            {
+                return TryCreateRemoteStableIdentity(stableKey, schemaVersion, out identity);
+            }
+
             var fileInfo = new FileInfo(fullPath);
             var lastWriteTimeUtcTicks = fileInfo.LastWriteTimeUtc.Ticks;
             var memoryKey = $"{schemaVersion}|{fullPath}|{fileInfo.Length}|{lastWriteTimeUtcTicks}";
@@ -294,6 +308,14 @@ internal static class PersistentAudioAnalysisCache
         {
             return false;
         }
+    }
+
+    private static bool TryCreateRemoteStableIdentity(string stableKey, int schemaVersion, out SourceIdentity identity)
+    {
+        var remoteIdentity = $"{schemaVersion}|remote|{stableKey}";
+        var remoteHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(remoteIdentity)));
+        identity = new SourceIdentity(remoteIdentity, 0, 0, remoteIdentity, remoteHash);
+        return true;
     }
 
     private static string ResolveLocalCacheRoot()

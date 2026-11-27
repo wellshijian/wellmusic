@@ -11,6 +11,7 @@ using SimpleAudio;
 namespace KugouAvaloniaPlayer.Services;
 
 [JsonSerializable(typeof(GlobalShortcutSettings))]
+[JsonSerializable(typeof(AudioChannelMode))]
 [JsonSerializable(typeof(PlayMode))]
 [JsonSerializable(typeof(LyricAlignmentOption))]
 [JsonSerializable(typeof(DesktopLyricLayoutMode))]
@@ -70,6 +71,39 @@ public static class SettingsManager
         {
             Settings = new AppSettings();
             Log.Warning(ex, "加载应用设置失败，已使用默认设置。");
+        }
+    }
+
+    /// <summary>
+    /// 在 Avalonia 初始化前读取“使用 OpenGL 渲染”开关。只解析这一个字段，不走完整的 <see cref="Load"/>
+    /// （后者会探测音频输出设备等）。未配置或读取失败时返回默认值 true。
+    /// </summary>
+    public static bool ReadPreferOpenGlRenderingEarly()
+    {
+        try
+        {
+            var json = AppSqliteStore.LoadValue(StoreScope, StoreKey);
+            if (string.IsNullOrWhiteSpace(json) && File.Exists(SettingsPath))
+                json = File.ReadAllText(SettingsPath);
+            if (string.IsNullOrWhiteSpace(json))
+                return true;
+
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty(nameof(AppSettings.PreferOpenGlRendering), out var value))
+            {
+                if (value.ValueKind == JsonValueKind.False)
+                    return false;
+                if (value.ValueKind == JsonValueKind.True)
+                    return true;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "启动时读取 OpenGL 渲染设置失败，按默认 OpenGL 后端启动。");
+            return true;
         }
     }
 
@@ -152,6 +186,8 @@ public static class SettingsManager
         Settings.PlaybackSpeed = Math.Clamp(Settings.PlaybackSpeed, 0.5f, 2.0f);
         if (!SimpleAudioPlayer.IsOutputDeviceAvailable(Settings.AudioOutputDeviceId))
             Settings.AudioOutputDeviceId = AppSettings.SystemDefaultAudioOutputDeviceId;
+        if (!Enum.IsDefined(Settings.AudioChannelMode))
+            Settings.AudioChannelMode = AudioChannelMode.Auto;
         Settings.CustomEqGains = NormalizeCustomEqGains(Settings.CustomEqGains);
     }
 
