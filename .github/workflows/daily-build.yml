@@ -89,8 +89,9 @@ jobs:
             # 清空工作树并检出最新核心代码快照后，还原独有集成配置与工作流文件
             git rm -rf --ignore-unmatch . >/dev/null
             git checkout core-sync-snap -- .
-            git clean -fd .github/workflows assets/brand scripts
-            git checkout HEAD -- assets/brand scripts/build_config.py .github/workflows version.json
+            git rm -rf --ignore-unmatch .github/workflows .github/scripts assets/brand >/dev/null
+            git clean -fd .github/workflows .github/scripts assets/brand scripts
+            git checkout HEAD -- assets/brand scripts/build_config.py .github/workflows .github/scripts version.json
 
             # 移除临时标签与临时远端，保持仓库洁净
             git tag -d core-sync-snap
