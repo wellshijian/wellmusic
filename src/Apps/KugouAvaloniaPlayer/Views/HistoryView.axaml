@@ -3,25 +3,819 @@
              xmlns:vm="using:KugouAvaloniaPlayer.ViewModels"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:vela="using:Vela.Avalonia.Controls"
+             xmlns:charts="using:Vela.Avalonia.Charts"
+             xmlns:kc="clr-namespace:KugouAvaloniaPlayer.Controls"
              xmlns:localControls="using:KugouAvaloniaPlayer.Controls"
-             xmlns:suki="https://github.com/kikipoulet/SukiUI"
-             mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="600"
+             xmlns:behaviors="using:KugouAvaloniaPlayer.Behaviors"
+             xmlns:asyncImageLoader="clr-namespace:AsyncImageLoader;assembly=AsyncImageLoader.Avalonia"
+             mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="820"
              x:Class="KugouAvaloniaPlayer.Views.HistoryView"
+             x:Name="HistoryRoot"
              x:DataType="vm:HistoryViewModel">
 
+    <UserControl.Styles>
+        <Style Selector="TextBlock.HistoryPageTitle">
+            <Setter Property="FontSize" Value="{StaticResource VelaText2xl}" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource VelaForegroundBrush}" />
+        </Style>
+        <Style Selector="TextBlock.HistorySectionTitle">
+            <Setter Property="FontSize" Value="{StaticResource VelaTextBase}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource VelaForegroundBrush}" />
+        </Style>
+        <Style Selector="TextBlock.HistoryCaption">
+            <Setter Property="FontSize" Value="{StaticResource VelaTextXs}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource VelaTextSecondaryBrush}" />
+        </Style>
+        <Style Selector="TextBlock.HistoryMuted">
+            <Setter Property="FontSize" Value="{StaticResource VelaTextXs}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{DynamicResource VelaTextMutedBrush}" />
+        </Style>
+
+        <!-- 顶栏轻量统计胶囊 -->
+        <Style Selector="Border.HistoryHeaderPill">
+            <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusPill}" />
+            <Setter Property="Padding" Value="10,4" />
+        </Style>
+
+        <!-- 内部卡片表面（与 DiscoverInset 保持同一材质体系，避免多层 SurfacePanel 叠影） -->
+        <Style Selector="Border.HistoryInset">
+            <Setter Property="Background" Value="{DynamicResource KugouAmbientCardSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource KugouAmbientCardBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource KaRadiusCard}" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg.custom-bg-clear Border.HistoryInset">
+            <Setter Property="Background" Value="{DynamicResource KugouGlassClearSubtleSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg.custom-bg-mist Border.HistoryInset">
+            <Setter Property="Background" Value="{DynamicResource KugouGlassMistSubtleSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg.custom-bg-frosted Border.HistoryInset">
+            <Setter Property="Background" Value="{DynamicResource KugouGlassFrostedSubtleSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        </Style>
+
+        <!-- 播放记录页顶部单行概览条 -->
+        <Style Selector="Border.HistorySummaryStrip">
+            <Setter Property="Background" Value="{DynamicResource KugouAmbientCardSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource KugouAmbientCardBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource KaRadiusCompact}" />
+            <Setter Property="Padding" Value="14,9" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg.custom-bg-clear Border.HistorySummaryStrip">
+            <Setter Property="Background" Value="{DynamicResource KugouGlassClearSubtleSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg.custom-bg-mist Border.HistorySummaryStrip">
+            <Setter Property="Background" Value="{DynamicResource KugouGlassMistSubtleSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg.custom-bg-frosted Border.HistorySummaryStrip">
+            <Setter Property="Background" Value="{DynamicResource KugouGlassFrostedSubtleSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        </Style>
+
+        <!-- 紧凑分段控件 -->
+        <Style Selector="vela|VelaSegmentedControl.HistorySegment vela|VelaSegmentedItem">
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="FontSize" Value="{StaticResource VelaTextXs}" />
+        </Style>
+
+        <!-- 时间线列表：解除 SongList 固定 58px 最小高度，让日期分组头保持紧凑 -->
+        <Style Selector="vela|VelaListBox.HistoryTimelineList vela|VelaListBoxItem">
+            <Setter Property="MinHeight" Value="0" />
+        </Style>
+
+        <!-- 底部加载更多悬浮提示 -->
+        <Style Selector="Border.HistoryLoadingMorePill">
+            <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusPill}" />
+            <Setter Property="Padding" Value="14,6" />
+        </Style>
+
+        <!-- 轻文本链接按钮 -->
+        <Style Selector="Button.HistoryLinkButton">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="6,3" />
+            <Setter Property="CornerRadius" Value="{StaticResource KaRadiusSm}" />
+            <Setter Property="Foreground" Value="{DynamicResource VelaAccentBrush}" />
+            <Setter Property="FontSize" Value="{StaticResource VelaTextXs}" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.HistoryLinkButton:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource VelaAccentSubtleBrush}" />
+        </Style>
+
+        <!-- 排行行按钮 -->
+        <Style Selector="Button.HistoryRankRow">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusItem}" />
+            <Setter Property="Cursor" Value="Arrow" />
+        </Style>
+        <Style Selector="Button.HistoryRankRow.clickable">
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
+        <Style Selector="Button.HistoryRankRow.clickable:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="{DynamicResource VelaSurfaceMutedBrush}" />
+        </Style>
+    </UserControl.Styles>
+
     <Grid Margin="15">
-        <localControls:SongCollectionDetailView
-            PlaybackCommands="{Binding $parent[localControls:KugouWindow].((vm:MainWindowViewModel)DataContext).Player}"
-            SongInteractions="{Binding $parent[localControls:KugouWindow].((vm:MainWindowViewModel)DataContext).SongInteractions}"
-            ShowCover="False"
-            Title="{Binding DisplayName}"
-            Subtitle="{Binding Subtitle}"
-            Songs="{Binding Songs}"
-            PlayFirstCommand="{Binding PlayFirstCommand}"
-            BackCommand="{Binding $parent[localControls:KugouWindow].((vm:MainWindowViewModel)DataContext).NavigateBackCommand}"
-            ListMargin="0"
-            ShowAddLoadedSongsToQueueButton="True"
-            HeroActionCommand="{Binding ClearHistoryCommand}"
-            HeroActionSvgPath="/Assets/trash-svgrepo-com.svg" />
+        <kc:KugouGlassCard Classes="SurfacePanel" Padding="24,20,24,0">
+            <Grid RowDefinitions="Auto,Auto,*">
+
+                <!-- ── Row 0: 页头标题与主操作 ── -->
+                <Grid Grid.Row="0"
+                      ColumnDefinitions="*,Auto"
+                      ColumnSpacing="14">
+                    <StackPanel Grid.Column="0"
+                                Orientation="Horizontal"
+                                Spacing="10"
+                                VerticalAlignment="Center">
+                        <TextBlock Classes="HistoryPageTitle" Text="播放历史" />
+                        <Border Classes="HistoryHeaderPill"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding Subtitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}">
+                            <TextBlock Classes="HistoryCaption"
+                                       Text="{Binding Subtitle}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Border>
+                        <Border Classes="HistoryHeaderPill"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding HasCloudGrade}"
+                                ToolTip.Tip="{Binding CloudGradeTooltip}">
+                            <TextBlock Classes="HistoryCaption"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource VelaAccentBrush}"
+                                       Text="{Binding CloudGradeBadgeText}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Border>
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="1"
+                                Orientation="Horizontal"
+                                Spacing="8"
+                                VerticalAlignment="Center">
+                        <vela:VelaButton Variant="Primary"
+                                         Size="Small"
+                                         VerticalAlignment="Center"
+                                         IsEnabled="{Binding CanPlayAll}"
+                                         Command="{Binding PlayAllCommand}"
+                                         Content="播放全部" />
+
+                        <vela:VelaButton Variant="Secondary"
+                                         Size="Small"
+                                         VerticalAlignment="Center"
+                                         IsVisible="{Binding CanRefreshCloud}"
+                                         IsEnabled="{Binding !IsUploadingLocalToCloud}"
+                                         Command="{Binding UploadLocalHistoryToCloudCommand}"
+                                         ToolTip.Tip="将本地酷狗在线记录按每批 30 首分批同步到酷狗云端"
+                                         Content="{Binding CloudUploadButtonText}" />
+
+                        <vela:VelaButton Variant="Ghost"
+                                         Size="Small"
+                                         VerticalAlignment="Center"
+                                         IsVisible="{Binding CanRefreshCloud}"
+                                         IsEnabled="{Binding !IsCloudLoading}"
+                                         Command="{Binding RefreshCloudHistoryCommand}"
+                                         Content="刷新云端" />
+
+                        <vela:VelaButton x:Name="ClearButton"
+                                         Variant="Ghost"
+                                         Size="Small"
+                                         VerticalAlignment="Center"
+                                         IsVisible="{Binding IsLocalTab}"
+                                         IsEnabled="{Binding HasData}"
+                                         ToolTip.Tip="清空播放历史">
+                            <kc:KugouIcon Path="/Assets/trash-svgrepo-com.svg"
+                                          Foreground="{Binding $parent[vela:VelaButton].Foreground}"
+                                          Width="16"
+                                          Height="16" />
+                            <vela:VelaButton.Flyout>
+                                <Flyout Placement="BottomEdgeAlignedRight">
+                                    <StackPanel Spacing="10" Width="240" Margin="4">
+                                        <TextBlock Classes="HistoryCaption"
+                                                   TextWrapping="Wrap"
+                                                   Text="播放历史和听歌统计会一起删除，无法恢复。" />
+                                        <vela:VelaHoldToConfirm x:Name="ClearRangeHold"
+                                                                Tone="Danger"
+                                                                Label="按住清空当前范围"
+                                                                ConfirmedLabel="已清空"
+                                                                Confirmed="ClearRangeHold_OnConfirmed" />
+                                        <vela:VelaHoldToConfirm x:Name="ClearAllHold"
+                                                                Tone="Danger"
+                                                                Label="按住清空全部记录"
+                                                                ConfirmedLabel="已清空"
+                                                                Confirmed="ClearAllHold_OnConfirmed" />
+                                    </StackPanel>
+                                </Flyout>
+                            </vela:VelaButton.Flyout>
+                        </vela:VelaButton>
+                    </StackPanel>
+                </Grid>
+
+                <!-- ── Row 1: 视图切换（播放记录 / 听歌统计 / 云端记录） + 时间范围 ── -->
+                <Grid Grid.Row="1"
+                      ColumnDefinitions="Auto,*,Auto"
+                      ColumnSpacing="12"
+                      Margin="0,14,0,14">
+                    <vela:VelaSegmentedControl Grid.Column="0"
+                                               Classes="HistorySegment"
+                                               VerticalAlignment="Center"
+                                               SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}">
+                        <vela:VelaSegmentedItem Content="播放记录" />
+                        <vela:VelaSegmentedItem Content="听歌统计" />
+                        <vela:VelaSegmentedItem Content="云端记录" />
+                    </vela:VelaSegmentedControl>
+
+                    <vela:VelaSegmentedControl Grid.Column="2"
+                                               Classes="HistorySegment"
+                                               VerticalAlignment="Center"
+                                               IsVisible="{Binding IsLocalTab}"
+                                               SelectedIndex="{Binding SelectedRangeIndex, Mode=TwoWay}">
+                        <vela:VelaSegmentedItem Content="近 7 天" />
+                        <vela:VelaSegmentedItem Content="近 30 天" />
+                        <vela:VelaSegmentedItem Content="今年" />
+                        <vela:VelaSegmentedItem Content="全部" />
+                    </vela:VelaSegmentedControl>
+                </Grid>
+
+                <!-- ── Row 2: 主内容区（首次加载 / 空状态 / 视图 1 时间线 / 视图 2 统计 / 视图 3 云端） ── -->
+                <Grid Grid.Row="2">
+
+                    <!-- 首次加载 -->
+                    <StackPanel HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Margin="0,0,0,80"
+                                Spacing="10"
+                                IsVisible="{Binding ShowLocalInitialLoading}">
+                        <kc:KugouLoading Width="40" Height="40" HorizontalAlignment="Center" />
+                        <TextBlock Classes="HistoryCaption" HorizontalAlignment="Center" Text="正在整理听歌记录…" />
+                    </StackPanel>
+
+                    <!-- 空状态 -->
+                    <vela:VelaEmptyState IsVisible="{Binding ShowEmpty}"
+                                         VerticalAlignment="Center"
+                                         Margin="0,0,0,80"
+                                         Padding="24,32"
+                                         Icon="{DynamicResource VelaIconChart}"
+                                         Title="这段时间还没有听歌记录"
+                                         Description="播放歌曲后，这里会显示你的听歌时长、常听歌手和每天的足迹。" />
+
+                    <!-- ══════════════════════════════════════════════ -->
+                    <!-- 视图 1：播放记录（默认首屏，虚拟化滚动列表） -->
+                    <!-- ══════════════════════════════════════════════ -->
+                    <Grid RowDefinitions="Auto,*" IsVisible="{Binding ShowTimelineContent}">
+                        <!-- 单行紧凑 KPI 摘要条 -->
+                        <Border Grid.Row="0"
+                                Classes="HistorySummaryStrip"
+                                Margin="0,0,0,10">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <WrapPanel Grid.Column="0"
+                                           Orientation="Horizontal"
+                                           VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,2,14,2">
+                                        <TextBlock Classes="HistoryCaption" Text="实听" />
+                                        <TextBlock Text="{Binding ListenedMetric.DisplayValue}"
+                                                   FontSize="{StaticResource VelaTextXs}"
+                                                   FontWeight="SemiBold"
+                                                   FontFeatures="+tnum"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource VelaForegroundBrush}" />
+                                        <vela:VelaBadge Tone="{Binding ListenedMetric.DeltaTone}"
+                                                        Size="Small"
+                                                        IsPill="True"
+                                                        VerticalAlignment="Center"
+                                                        IsVisible="{Binding ListenedMetric.HasDelta}">
+                                            <TextBlock Text="{Binding ListenedMetric.Delta}" />
+                                        </vela:VelaBadge>
+                                    </StackPanel>
+
+                                    <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,2,14,2">
+                                        <TextBlock Classes="HistoryCaption" Text="播放" />
+                                        <TextBlock Text="{Binding PlaysMetric.DisplayValue}"
+                                                   FontSize="{StaticResource VelaTextXs}"
+                                                   FontWeight="SemiBold"
+                                                   FontFeatures="+tnum"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource VelaForegroundBrush}" />
+                                    </StackPanel>
+
+                                    <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,2,14,2">
+                                        <TextBlock Classes="HistoryCaption" Text="曲目" />
+                                        <TextBlock Text="{Binding SongsMetric.DisplayValue}"
+                                                   FontSize="{StaticResource VelaTextXs}"
+                                                   FontWeight="SemiBold"
+                                                   FontFeatures="+tnum"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource VelaForegroundBrush}" />
+                                    </StackPanel>
+
+                                    <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,2,0,2">
+                                        <TextBlock Classes="HistoryCaption" Text="歌手" />
+                                        <TextBlock Text="{Binding ArtistsMetric.DisplayValue}"
+                                                   FontSize="{StaticResource VelaTextXs}"
+                                                   FontWeight="SemiBold"
+                                                   FontFeatures="+tnum"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource VelaForegroundBrush}" />
+                                    </StackPanel>
+                                </WrapPanel>
+
+                                <Button Grid.Column="1"
+                                        Classes="HistoryLinkButton"
+                                        Command="{Binding OpenStatsTabCommand}"
+                                        Content="听歌统计 →" />
+                            </Grid>
+                        </Border>
+
+                        <!-- 独立占满视口高度的虚拟化时间线 -->
+                        <Grid Grid.Row="1">
+                            <vela:VelaListBox x:Name="TimelineList"
+                                              Classes="SongList HistoryTimelineList"
+                                              Variant="Plain"
+                                              ShowSelectionIndicator="False"
+                                              ShowDividers="False"
+                                              Padding="0,0,0,96"
+                                              ItemsSource="{Binding TimelineItems}"
+                                              behaviors:InteractionBehaviors.ScrollNearBottomCommand="{Binding LoadMoreCommand}"
+                                              behaviors:InteractionBehaviors.ScrollNearBottomThreshold="400">
+                                <vela:VelaListBox.DataTemplates>
+                                    <DataTemplate DataType="vm:HistoryDayHeaderItem">
+                                        <Grid ColumnDefinitions="Auto,Auto,*"
+                                              ColumnSpacing="10"
+                                              Margin="6,14,10,4">
+                                            <TextBlock Grid.Column="0"
+                                                       Classes="HistorySectionTitle"
+                                                       Text="{Binding Title}" />
+                                            <TextBlock Grid.Column="1"
+                                                       Classes="HistoryCaption"
+                                                       Text="{Binding Caption}" />
+                                            <Border Grid.Column="2"
+                                                    Height="1"
+                                                    VerticalAlignment="Center"
+                                                    Background="{DynamicResource VelaBorderSubtleBrush}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                    <DataTemplate DataType="vm:HistorySongRowItem">
+                                        <Grid ColumnDefinitions="48,*">
+                                            <StackPanel Grid.Column="0"
+                                                        VerticalAlignment="Center"
+                                                        HorizontalAlignment="Right"
+                                                        Margin="0,0,2,0"
+                                                        Spacing="1">
+                                                <TextBlock Classes="HistoryCaption"
+                                                           FontFeatures="+tnum"
+                                                           HorizontalAlignment="Right"
+                                                           Text="{Binding TimeText}" />
+                                                <TextBlock Classes="HistoryCaption"
+                                                           FontWeight="SemiBold"
+                                                           FontFeatures="+tnum"
+                                                           HorizontalAlignment="Right"
+                                                           Foreground="{DynamicResource VelaAccentBrush}"
+                                                           IsVisible="{Binding PlaysText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                           Text="{Binding PlaysText}" />
+                                            </StackPanel>
+                                            <localControls:SongListItemControl
+                                                Grid.Column="1"
+                                                DataContext="{Binding Song}"
+                                                PlayCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).PlaySongCommand}"
+                                                AddToNextCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).AddToNextCommand}"
+                                                ShowPlaylistDialogCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).ShowPlaylistDialogCommand}"
+                                                ViewSingerCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).ViewSingerCommand}"
+                                                MatchLocalLyricsCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).MatchLocalLyricsCommand}"
+                                                RemoveFromHistoryCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).RemoveFromHistoryCommand}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </vela:VelaListBox.DataTemplates>
+                            </vela:VelaListBox>
+
+                            <Border Classes="HistoryLoadingMorePill"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Bottom"
+                                    Margin="0,0,0,104"
+                                    IsHitTestVisible="False"
+                                    IsVisible="{Binding IsLoadingMore}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <kc:KugouLoading Width="16" Height="16" VerticalAlignment="Center" />
+                                    <TextBlock Classes="HistoryCaption" Text="正在加载更早的记录…" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </Grid>
+
+                    <!-- ══════════════════════════════════════════════ -->
+                    <!-- 视图 2：听歌统计（Bento 等高对齐仪表盘）       -->
+                    <!-- ══════════════════════════════════════════════ -->
+                    <ScrollViewer x:Name="StatsScroll"
+                                  IsVisible="{Binding ShowStatsContent}"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="14" Margin="0,2,0,96">
+
+                            <!-- Row 1：四张等宽指标卡（窄窗自动切为 2×2） -->
+                            <UniformGrid x:Name="MetricsGrid"
+                                         Columns="4"
+                                         ColumnSpacing="12"
+                                         RowSpacing="12">
+                                <vela:VelaMetricCard Label="{Binding ListenedMetric.Label}"
+                                                     Value="{Binding ListenedMetric.Value}"
+                                                     Suffix="{Binding ListenedMetric.Suffix}"
+                                                     Decimals="{Binding ListenedMetric.Decimals}"
+                                                     Delta="{Binding ListenedMetric.Delta}"
+                                                     DeltaTone="{Binding ListenedMetric.DeltaTone}"
+                                                     Caption="{Binding ListenedMetric.Caption}" />
+                                <vela:VelaMetricCard Label="{Binding PlaysMetric.Label}"
+                                                     Value="{Binding PlaysMetric.Value}"
+                                                     Suffix="{Binding PlaysMetric.Suffix}"
+                                                     Decimals="{Binding PlaysMetric.Decimals}"
+                                                     Delta="{Binding PlaysMetric.Delta}"
+                                                     DeltaTone="{Binding PlaysMetric.DeltaTone}"
+                                                     Caption="{Binding PlaysMetric.Caption}" />
+                                <vela:VelaMetricCard Label="{Binding SongsMetric.Label}"
+                                                     Value="{Binding SongsMetric.Value}"
+                                                     Suffix="{Binding SongsMetric.Suffix}"
+                                                     Decimals="{Binding SongsMetric.Decimals}"
+                                                     Delta="{Binding SongsMetric.Delta}"
+                                                     DeltaTone="{Binding SongsMetric.DeltaTone}"
+                                                     Caption="{Binding SongsMetric.Caption}" />
+                                <vela:VelaMetricCard Label="{Binding ArtistsMetric.Label}"
+                                                     Value="{Binding ArtistsMetric.Value}"
+                                                     Suffix="{Binding ArtistsMetric.Suffix}"
+                                                     Decimals="{Binding ArtistsMetric.Decimals}"
+                                                     Delta="{Binding ArtistsMetric.Delta}"
+                                                     DeltaTone="{Binding ArtistsMetric.DeltaTone}"
+                                                     Caption="{Binding ArtistsMetric.Caption}" />
+                            </UniformGrid>
+
+                            <!-- Row 2：活跃日历（居中展示，53 周下依然清晰） -->
+                            <Border Classes="HistoryInset" Padding="18,14">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                        <TextBlock Classes="HistorySectionTitle" Text="活跃日历" />
+                                        <TextBlock Grid.Column="1"
+                                                   Classes="HistoryCaption"
+                                                   Text="{Binding HeatmapCaption}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+                                    <Viewbox Stretch="Uniform"
+                                             StretchDirection="DownOnly"
+                                             HorizontalAlignment="Center">
+                                        <charts:VelaActivityHeatmap Entries="{Binding HeatmapEntries}"
+                                                                    Weeks="{Binding HeatmapWeeks}"
+                                                                    CellSize="{Binding HeatmapCellSize}"
+                                                                    CellGap="{Binding HeatmapCellGap}"
+                                                                    FirstDayOfWeek="Monday"
+                                                                    DayLabels="{Binding HeatmapDayLabels}"
+                                                                    MonthLabelFormatter="{Binding HeatmapMonthFormatter}"
+                                                                    TooltipFormatter="{Binding HeatmapTooltipFormatter}"
+                                                                    HoverHintText="把鼠标移到格子上查看当天的听歌时长" />
+                                    </Viewbox>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Row 3：常听歌曲 + 常听歌手（同步 Top 5 / Top 10，左右天然等高；窄窗自动堆叠） -->
+                            <Grid x:Name="RanksGrid"
+                                  ColumnDefinitions="*,*"
+                                  ColumnSpacing="14"
+                                  RowSpacing="14">
+                                <!-- 最常听的歌曲 -->
+                                <Border x:Name="TopSongsCard"
+                                        Grid.Column="0"
+                                        Classes="HistoryInset"
+                                        Padding="14,14">
+                                    <StackPanel Spacing="6">
+                                        <Grid ColumnDefinitions="*,Auto" Margin="6,0,4,4">
+                                            <TextBlock Grid.Column="0" Classes="HistorySectionTitle" Text="最常听的歌曲" />
+                                            <Button Grid.Column="1"
+                                                    Classes="HistoryLinkButton"
+                                                    IsVisible="{Binding CanExpandRanks}"
+                                                    Command="{Binding ToggleExpandRanksCommand}"
+                                                    Content="{Binding ExpandRanksLabel}" />
+                                        </Grid>
+                                        <ItemsControl ItemsSource="{Binding VisibleTopSongs}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate DataType="vm:HistoryTopSongRow">
+                                                    <Button Classes="HistoryRankRow clickable"
+                                                            Command="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).PlayTopSongCommand}"
+                                                            CommandParameter="{Binding .}"
+                                                            ToolTip.Tip="播放">
+                                                        <Grid ColumnDefinitions="22,40,*,Auto" ColumnSpacing="10">
+                                                            <TextBlock Grid.Column="0"
+                                                                       Classes="HistoryCaption"
+                                                                       FontFeatures="+tnum"
+                                                                       HorizontalAlignment="Center"
+                                                                       Text="{Binding Rank}" />
+                                                            <Border Grid.Column="1"
+                                                                    Width="40" Height="40"
+                                                                    CornerRadius="{StaticResource KaRadiusSm}"
+                                                                    ClipToBounds="True"
+                                                                    Background="{DynamicResource VelaSurfaceMutedBrush}">
+                                                                <Image asyncImageLoader:ImageLoader.Source="{Binding Song.Cover}"
+                                                                       Stretch="UniformToFill" />
+                                                            </Border>
+                                                            <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                                                                <TextBlock Text="{Binding Song.Name}"
+                                                                           FontWeight="SemiBold"
+                                                                           FontSize="{StaticResource KaTextBodySm}"
+                                                                           TextTrimming="CharacterEllipsis" />
+                                                                <TextBlock Classes="HistoryCaption"
+                                                                           Text="{Binding Song.Singer}"
+                                                                           TextTrimming="CharacterEllipsis" />
+                                                            </StackPanel>
+                                                            <TextBlock Grid.Column="3"
+                                                                       Classes="HistoryCaption"
+                                                                       FontFeatures="+tnum"
+                                                                       Text="{Binding Detail}" />
+                                                        </Grid>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- 最常听的歌手 -->
+                                <Border x:Name="TopArtistsCard"
+                                        Grid.Column="1"
+                                        Classes="HistoryInset"
+                                        Padding="14,14">
+                                    <StackPanel Spacing="6">
+                                        <Grid ColumnDefinitions="*,Auto" Margin="6,0,4,4">
+                                            <TextBlock Grid.Column="0" Classes="HistorySectionTitle" Text="最常听的歌手" />
+                                            <Button Grid.Column="1"
+                                                    Classes="HistoryLinkButton"
+                                                    IsVisible="{Binding CanExpandRanks}"
+                                                    Command="{Binding ToggleExpandRanksCommand}"
+                                                    Content="{Binding ExpandRanksLabel}" />
+                                        </Grid>
+                                        <ItemsControl ItemsSource="{Binding VisibleTopArtists}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate DataType="vm:HistoryArtistRow">
+                                                    <Button Classes="HistoryRankRow"
+                                                            Classes.clickable="{Binding CanNavigate}"
+                                                            Command="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).OpenTopArtistCommand}"
+                                                            CommandParameter="{Binding .}">
+                                                        <Grid ColumnDefinitions="22,40,*" ColumnSpacing="10">
+                                                            <TextBlock Grid.Column="0"
+                                                                       Classes="HistoryCaption"
+                                                                       FontFeatures="+tnum"
+                                                                       HorizontalAlignment="Center"
+                                                                       Text="{Binding Rank}" />
+                                                            <Border Grid.Column="1"
+                                                                    Width="40" Height="40"
+                                                                    CornerRadius="20"
+                                                                    ClipToBounds="True"
+                                                                    Background="{DynamicResource VelaSurfaceMutedBrush}">
+                                                                <Panel>
+                                                                    <Image asyncImageLoader:ImageLoader.Source="{Binding Cover}"
+                                                                           IsVisible="{Binding HasCover}"
+                                                                           Stretch="UniformToFill" />
+                                                                    <PathIcon Width="16" Height="16"
+                                                                              IsVisible="{Binding !HasCover}"
+                                                                              Data="{x:Static localControls:KugouIcons.Singer}"
+                                                                              Foreground="{DynamicResource VelaTextMutedBrush}" />
+                                                                </Panel>
+                                                            </Border>
+                                                            <StackPanel Grid.Column="2" Spacing="5" VerticalAlignment="Center">
+                                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                                    <TextBlock Text="{Binding Name}"
+                                                                               FontWeight="SemiBold"
+                                                                               FontSize="{StaticResource KaTextBodySm}"
+                                                                               TextTrimming="CharacterEllipsis" />
+                                                                    <TextBlock Grid.Column="1"
+                                                                               Classes="HistoryCaption"
+                                                                               FontFeatures="+tnum"
+                                                                               Text="{Binding Detail}" />
+                                                                </Grid>
+                                                                <ProgressBar Minimum="0"
+                                                                             Maximum="1"
+                                                                             Height="4"
+                                                                             MinHeight="4"
+                                                                             Value="{Binding Ratio}" />
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- Row 4：24 小时听歌时段 + 常听专辑（Top 4 1:1 封面列表，与柱状图等高；窄窗自动堆叠） -->
+                            <Grid x:Name="LowerChartsGrid"
+                                  ColumnDefinitions="13*,11*"
+                                  ColumnSpacing="14"
+                                  RowSpacing="14">
+                                <Border x:Name="HourlyChartCard"
+                                        Grid.Column="0"
+                                        Classes="HistoryInset"
+                                        Padding="16,14">
+                                    <Grid RowDefinitions="Auto,*" RowSpacing="10">
+                                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                            <TextBlock Classes="HistorySectionTitle" Text="听歌时段" />
+                                            <TextBlock Grid.Column="1"
+                                                       Classes="HistoryCaption"
+                                                       Text="{Binding PeakHourText}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </Grid>
+                                        <charts:VelaBarChart Grid.Row="1"
+                                                             Height="216"
+                                                             Data="{Binding HourlyData}"
+                                                             LabelStride="3"
+                                                             ValueFormatter="{Binding HourlyValueFormatter}"
+                                                             AxisLabelFormatter="{Binding HourlyAxisFormatter}" />
+                                    </Grid>
+                                </Border>
+
+                                <Border x:Name="TopAlbumsCard"
+                                        Grid.Column="1"
+                                        Classes="HistoryInset"
+                                        Padding="16,14">
+                                    <Grid RowDefinitions="Auto,*" RowSpacing="10">
+                                        <TextBlock Grid.Row="0" Classes="HistorySectionTitle" Text="最常听的专辑" />
+
+                                        <ItemsControl Grid.Row="1"
+                                                      IsVisible="{Binding HasTopAlbums}"
+                                                      ItemsSource="{Binding TopAlbums}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate DataType="vm:HistoryAlbumCard">
+                                                    <Grid ColumnDefinitions="20,44,*"
+                                                          ColumnSpacing="10"
+                                                          Margin="0,4">
+                                                        <TextBlock Grid.Column="0"
+                                                                   Classes="HistoryCaption"
+                                                                   FontFeatures="+tnum"
+                                                                   HorizontalAlignment="Center"
+                                                                   Text="{Binding Rank}" />
+                                                        <Border Grid.Column="1"
+                                                                Width="44" Height="44"
+                                                                CornerRadius="{StaticResource KaRadiusSm}"
+                                                                ClipToBounds="True"
+                                                                Background="{DynamicResource VelaSurfaceMutedBrush}">
+                                                            <Panel>
+                                                                <Image asyncImageLoader:ImageLoader.Source="{Binding Cover}"
+                                                                       IsVisible="{Binding HasCover}"
+                                                                       Stretch="UniformToFill" />
+                                                                <PathIcon Width="16" Height="16"
+                                                                          IsVisible="{Binding !HasCover}"
+                                                                          Data="{x:Static localControls:KugouIcons.NavMusic}"
+                                                                          Foreground="{DynamicResource VelaTextMutedBrush}" />
+                                                            </Panel>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Name}"
+                                                                       FontWeight="SemiBold"
+                                                                       FontSize="{StaticResource KaTextBodySm}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                            <TextBlock Classes="HistoryCaption"
+                                                                       Text="{Binding Subtitle}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+
+                                        <TextBlock Grid.Row="1"
+                                                   Classes="HistoryCaption"
+                                                   VerticalAlignment="Center"
+                                                   HorizontalAlignment="Center"
+                                                   IsVisible="{Binding !HasTopAlbums}"
+                                                   Text="这段时间听的歌曲没有专辑信息" />
+                                    </Grid>
+                                </Border>
+                            </Grid>
+
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <!-- ══════════════════════════════════════════════ -->
+                    <!-- 视图 3：云端记录（酷狗云端历史分页 + 等级同步） -->
+                    <!-- ══════════════════════════════════════════════ -->
+                    <vela:VelaEmptyState IsVisible="{Binding ShowCloudNeedLogin}"
+                                         VerticalAlignment="Center"
+                                         Margin="0,0,0,80"
+                                         Padding="24,32"
+                                         Icon="{DynamicResource VelaIconChart}"
+                                         Title="登录后查看酷狗云端记录"
+                                         Description="登录酷狗账号后，这里会展示云端播放历史并自动同步听歌等级与累计时长。" />
+
+                    <StackPanel HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Margin="0,0,0,80"
+                                Spacing="10"
+                                IsVisible="{Binding ShowCloudLoading}">
+                        <kc:KugouLoading Width="40" Height="40" HorizontalAlignment="Center" />
+                        <TextBlock Classes="HistoryCaption" HorizontalAlignment="Center" Text="正在获取酷狗云端播放记录…" />
+                    </StackPanel>
+
+                    <vela:VelaEmptyState IsVisible="{Binding ShowCloudEmpty}"
+                                         VerticalAlignment="Center"
+                                         Margin="0,0,0,80"
+                                         Padding="24,32"
+                                         Icon="{DynamicResource VelaIconChart}"
+                                         Title="{Binding CloudEmptyTitle}"
+                                         Description="{Binding CloudEmptyDescription}" />
+
+                    <Grid RowDefinitions="Auto,*" IsVisible="{Binding ShowCloudList}">
+                        <Border Grid.Row="0"
+                                Classes="HistorySummaryStrip"
+                                Margin="0,0,0,10">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <TextBlock Grid.Column="0"
+                                           Classes="HistoryCaption"
+                                           Text="{Binding CloudStatusText}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <Button Grid.Column="1"
+                                        Classes="HistoryLinkButton"
+                                        IsEnabled="{Binding !IsCloudLoading}"
+                                        Command="{Binding RefreshCloudHistoryCommand}"
+                                        Content="重新同步" />
+                            </Grid>
+                        </Border>
+
+                        <Grid Grid.Row="1">
+                            <vela:VelaListBox x:Name="CloudHistoryList"
+                                              Classes="SongList HistoryTimelineList"
+                                              Variant="Plain"
+                                              ShowSelectionIndicator="False"
+                                              ShowDividers="False"
+                                              Padding="0,0,0,96"
+                                              ItemsSource="{Binding CloudHistoryItems}"
+                                              behaviors:InteractionBehaviors.ScrollNearBottomCommand="{Binding LoadMoreCloudHistoryCommand}"
+                                              behaviors:InteractionBehaviors.ScrollNearBottomThreshold="400">
+                                <vela:VelaListBox.ItemTemplate>
+                                    <DataTemplate DataType="vm:HistorySongRowItem">
+                                        <Grid ColumnDefinitions="56,*">
+                                            <StackPanel Grid.Column="0"
+                                                        VerticalAlignment="Center"
+                                                        HorizontalAlignment="Right"
+                                                        Margin="0,0,2,0"
+                                                        Spacing="1">
+                                                <TextBlock Classes="HistoryCaption"
+                                                           FontFeatures="+tnum"
+                                                           HorizontalAlignment="Right"
+                                                           Text="{Binding TimeText}" />
+                                                <TextBlock Classes="HistoryCaption"
+                                                           FontWeight="SemiBold"
+                                                           FontFeatures="+tnum"
+                                                           HorizontalAlignment="Right"
+                                                           Foreground="{DynamicResource VelaAccentBrush}"
+                                                           IsVisible="{Binding PlaysText, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                                           Text="{Binding PlaysText}" />
+                                            </StackPanel>
+                                            <localControls:SongListItemControl
+                                                Grid.Column="1"
+                                                DataContext="{Binding Song}"
+                                                PlayCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).PlayCloudSongCommand}"
+                                                AddToNextCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).AddToNextCommand}"
+                                                ShowPlaylistDialogCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).ShowPlaylistDialogCommand}"
+                                                ViewSingerCommand="{Binding #HistoryRoot.((vm:HistoryViewModel)DataContext).ViewSingerCommand}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </vela:VelaListBox.ItemTemplate>
+                            </vela:VelaListBox>
+
+                            <Border Classes="HistoryLoadingMorePill"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Bottom"
+                                    Margin="0,0,0,104"
+                                    IsHitTestVisible="False"
+                                    IsVisible="{Binding IsCloudLoadingMore}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <kc:KugouLoading Width="16" Height="16" VerticalAlignment="Center" />
+                                    <TextBlock Classes="HistoryCaption" Text="正在加载更多云端记录…" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </kc:KugouGlassCard>
     </Grid>
 </UserControl>

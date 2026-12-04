@@ -2,7 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="KugouAvaloniaPlayer.App"
              xmlns:local="using:KugouAvaloniaPlayer"
-             xmlns:suki="https://github.com/kikipoulet/SukiUI"
+             xmlns:vela="using:Vela.Avalonia"
              xmlns:converters="clr-namespace:KugouAvaloniaPlayer.Converters"
              RequestedThemeVariant="Default">
 
@@ -11,8 +11,10 @@
     </Application.DataTemplates>
 
     <Application.Styles>
-        <suki:SukiTheme ThemeColor="Blue" />
-        <Style Selector="TemplatedControl">
+        <FluentTheme />
+        <vela:VelaTheme Accent="Blue" />
+        <StyleInclude Source="avares://wellmusic/Styles/VelaCompatResources.axaml" />
+        <Style Selector=":is(TemplatedControl)">
             <Setter Property="FontFamily" Value="{DynamicResource AppDefaultFontFamily}" />
         </Style>
         <Style Selector="TextBlock">
@@ -21,20 +23,16 @@
         <Style Selector="SelectableTextBlock">
             <Setter Property="FontFamily" Value="{DynamicResource AppDefaultFontFamily}" />
         </Style>
-        <StyleInclude Source="avares://wellmusic/Styles/SukiMainHostCustomBackground.axaml" />
-        <StyleInclude Source="avares://wellmusic/Styles/KugouSideMenu.axaml" />
         <StyleInclude Source="avares://wellmusic/Styles/SliderPlayer.axaml" />
-        <StyleInclude Source="avares://wellmusic/Styles/SegmentedStyles.axaml" />
         <StyleInclude Source="avares://wellmusic/Styles/GorgeousThemeSwitch.axaml" />
-        <StyleInclude Source="avares://wellmusic/Styles/ThemeSvgIconStyles.axaml" />
         <StyleInclude Source="avares://AvaloniaLyrics/Themes/AvaloniaLyrics.axaml" />
         <StyleInclude Source="avares://wellmusic/Styles/SongListStyles.axaml" />
         <StyleInclude Source="avares://wellmusic/Styles/MediaCardStyles.axaml" />
-        <StyleInclude Source="avares://wellmusic/Styles/NowPlayingGlassStyles.axaml" />
     </Application.Styles>
 
     <Application.Resources>
         <FontFamily x:Key="AppDefaultFontFamily">$Default</FontFamily>
+        <FontFamily x:Key="ContentControlThemeFontFamily">$Default</FontFamily>
         <converters:SecondsToMinutesSecondsConverter x:Key="SecondsToTimeConverter" />
         <converters:CountdownTextConverter x:Key="CountdownTextConverter" />
         <converters:CountdownEnabledConverter x:Key="CountdownEnabledConverter" />

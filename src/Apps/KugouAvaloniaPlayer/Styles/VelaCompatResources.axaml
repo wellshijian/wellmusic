@@ -1,0 +1,507 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:system="clr-namespace:System;assembly=netstandard"
+        xmlns:localControls="clr-namespace:KugouAvaloniaPlayer.Controls"
+        xmlns:vela="using:Vela.Avalonia.Controls">
+
+    <Styles.Resources>
+        <ResourceDictionary>
+            <system:TimeSpan x:Key="MediumAnimationDuration">0:0:0.25</system:TimeSpan>
+            <system:TimeSpan x:Key="ShortAnimationDuration">0:0:0.15</system:TimeSpan>
+
+            <!-- KaMusic Vela-aligned design scale extensions -->
+            <x:Double x:Key="KaTextBodySm">13</x:Double>
+            <CornerRadius x:Key="KaRadiusSm">8</CornerRadius>
+            <CornerRadius x:Key="KaRadiusCompact">10</CornerRadius>
+            <CornerRadius x:Key="KaRadiusCard">16</CornerRadius>
+
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <x:Boolean x:Key="IsLight">True</x:Boolean>
+                    <x:Boolean x:Key="IsDark">False</x:Boolean>
+
+                    <SolidColorBrush x:Key="KugouIconBrush" Color="#FF0B0B0B" />
+                    <SolidColorBrush x:Key="KugouCardSurfaceBrush" Color="#EBFFFFFF" />
+                    <SolidColorBrush x:Key="KugouCardOpaqueSurfaceBrush" Color="#FFFFFFFF" />
+                    <SolidColorBrush x:Key="KugouNavSelectedPillBrush" Color="#180B0B0B" />
+                    <SolidColorBrush x:Key="KugouNavHoverPillBrush" Color="#FFF4F4F4" />
+
+                    <!-- Ambient shader background translucent surface palette (exact SukiUI #FDFEFEFE * 0.48 GlassOpacity, zero blur) -->
+                    <SolidColorBrush x:Key="KugouAmbientSidebarSurfaceBrush" Color="#7AFEFEFE" />
+                    <SolidColorBrush x:Key="KugouAmbientPanelSurfaceBrush" Color="#7AFEFEFE" />
+                    <SolidColorBrush x:Key="KugouAmbientCardSurfaceBrush" Color="#B3FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientBorderBrush" Color="#7AE3E3E7" />
+                    <SolidColorBrush x:Key="KugouAmbientCardBorderBrush" Color="#14000000" />
+                    <SolidColorBrush x:Key="KugouAmbientDividerBrush" Color="#0F000000" />
+                    <SolidColorBrush x:Key="KugouAmbientPillSurfaceBrush" Color="#7AFEFEFE" />
+                    <SolidColorBrush x:Key="KugouAmbientInteractiveHoverBrush" Color="#B3FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientNavHoverPillBrush" Color="#0E0B0B0B" />
+                    <SolidColorBrush x:Key="KugouAmbientNavSelectedPillBrush" Color="#180562EF" />
+                    <SolidColorBrush x:Key="KugouAmbientControlSurfaceBrush" Color="#9EFFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientControlHoverBrush" Color="#D6FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientControlSelectedBrush" Color="#EBFFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientControlBorderHoverBrush" Color="#280F172A" />
+                    <SolidColorBrush x:Key="KugouAmbientTrackBrush" Color="#220F172A" />
+                    <SolidColorBrush x:Key="KugouAmbientTrackHoverBrush" Color="#300F172A" />
+
+                    <!-- Custom-background surface palette (3-tier: Clear / Mist / Frosted) -->
+                    <SolidColorBrush x:Key="KugouCustomBackgroundOverlayBrush" Color="#FFF5F7FC" />
+                    <SolidColorBrush x:Key="KugouGlassClearSidebarSurfaceBrush" Color="#61FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassClearPanelSurfaceBrush" Color="#61FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassClearSubtleSurfaceBrush" Color="#52FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassMistSidebarSurfaceBrush" Color="#73FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassMistPanelSurfaceBrush" Color="#70FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassMistSubtleSurfaceBrush" Color="#5CFFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassFrostedSidebarSurfaceBrush" Color="#8FFFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassFrostedPanelSurfaceBrush" Color="#8AFFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassFrostedHeroSurfaceBrush" Color="#7AFFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassFrostedSubtleSurfaceBrush" Color="#6BFFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassSidebarSurfaceBrush" Color="#61FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassPanelSurfaceBrush" Color="#61FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassHeroSurfaceBrush" Color="#7AFFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassPillSurfaceBrush" Color="#85FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassSubtleSurfaceBrush" Color="#5CFFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassInteractiveHoverBrush" Color="#A3FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassNavHoverPillBrush" Color="#40FFFFFF" />
+                    <SolidColorBrush x:Key="KugouGlassNavSelectedPillBrush" Color="#6BFFFFFF" />
+                    <SolidColorBrush x:Key="KugouBottomBarFrostedTintBrush" Color="#B8FFFFFF" />
+                </ResourceDictionary>
+
+                <ResourceDictionary x:Key="Dark">
+                    <x:Boolean x:Key="IsLight">False</x:Boolean>
+                    <x:Boolean x:Key="IsDark">True</x:Boolean>
+
+                    <SolidColorBrush x:Key="KugouIconBrush" Color="#FFF2F2F2" />
+                    <SolidColorBrush x:Key="KugouCardSurfaceBrush" Color="#D9191919" />
+                    <SolidColorBrush x:Key="KugouCardOpaqueSurfaceBrush" Color="#FF191919" />
+                    <SolidColorBrush x:Key="KugouNavSelectedPillBrush" Color="#24F2F2F2" />
+                    <SolidColorBrush x:Key="KugouNavHoverPillBrush" Color="#FF242424" />
+
+                    <!-- Ambient shader background translucent surface palette (SukiUI-matched luminous dark mist, zero blur) -->
+                    <SolidColorBrush x:Key="KugouAmbientSidebarSurfaceBrush" Color="#10E8E8F2" />
+                    <SolidColorBrush x:Key="KugouAmbientPanelSurfaceBrush" Color="#0DE8E8F2" />
+                    <SolidColorBrush x:Key="KugouAmbientCardSurfaceBrush" Color="#10FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientBorderBrush" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientCardBorderBrush" Color="#1AFFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientDividerBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientPillSurfaceBrush" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientInteractiveHoverBrush" Color="#1FFFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientNavHoverPillBrush" Color="#12FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientNavSelectedPillBrush" Color="#1EFFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientControlSurfaceBrush" Color="#16FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientControlHoverBrush" Color="#22FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientControlSelectedBrush" Color="#26FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientControlBorderHoverBrush" Color="#32FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientTrackBrush" Color="#26FFFFFF" />
+                    <SolidColorBrush x:Key="KugouAmbientTrackHoverBrush" Color="#34FFFFFF" />
+
+                    <!-- Custom-background surface palette (3-tier: Clear / Mist / Frosted, twilight violet tint matching SukiAmbientBubble) -->
+                    <SolidColorBrush x:Key="KugouCustomBackgroundOverlayBrush" Color="#FF1C1428" />
+                    <SolidColorBrush x:Key="KugouGlassClearSidebarSurfaceBrush" Color="#2B1D162C" />
+                    <SolidColorBrush x:Key="KugouGlassClearPanelSurfaceBrush" Color="#291D162C" />
+                    <SolidColorBrush x:Key="KugouGlassClearSubtleSurfaceBrush" Color="#30211932" />
+                    <SolidColorBrush x:Key="KugouGlassMistSidebarSurfaceBrush" Color="#401F172F" />
+                    <SolidColorBrush x:Key="KugouGlassMistPanelSurfaceBrush" Color="#3A1F172F" />
+                    <SolidColorBrush x:Key="KugouGlassMistSubtleSurfaceBrush" Color="#3D231A35" />
+                    <SolidColorBrush x:Key="KugouGlassFrostedSidebarSurfaceBrush" Color="#66201830" />
+                    <SolidColorBrush x:Key="KugouGlassFrostedPanelSurfaceBrush" Color="#61201830" />
+                    <SolidColorBrush x:Key="KugouGlassFrostedHeroSurfaceBrush" Color="#52221933" />
+                    <SolidColorBrush x:Key="KugouGlassFrostedSubtleSurfaceBrush" Color="#4A241B36" />
+                    <SolidColorBrush x:Key="KugouGlassSidebarSurfaceBrush" Color="#2B1D162C" />
+                    <SolidColorBrush x:Key="KugouGlassPanelSurfaceBrush" Color="#291D162C" />
+                    <SolidColorBrush x:Key="KugouGlassHeroSurfaceBrush" Color="#52221933" />
+                    <SolidColorBrush x:Key="KugouGlassPillSurfaceBrush" Color="#66201830" />
+                    <SolidColorBrush x:Key="KugouGlassSubtleSurfaceBrush" Color="#3A211932" />
+                    <SolidColorBrush x:Key="KugouGlassInteractiveHoverBrush" Color="#822D2342" />
+                    <SolidColorBrush x:Key="KugouGlassNavHoverPillBrush" Color="#1EE8DCFF" />
+                    <SolidColorBrush x:Key="KugouGlassNavSelectedPillBrush" Color="#2CE8DCFF" />
+                    <SolidColorBrush x:Key="KugouBottomBarFrostedTintBrush" Color="#B81F1F24" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
+            <!-- Dedicated Vela-powered ControlTheme for KugouGlassCard -->
+            <ControlTheme x:Key="{x:Type localControls:KugouGlassCard}" TargetType="localControls:KugouGlassCard">
+                <Setter Property="Background" Value="{DynamicResource KugouCardSurfaceBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource VelaBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="{StaticResource KaRadiusCard}" />
+                <Setter Property="Padding" Value="14" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                <Setter Property="ClipToBounds" Value="False" />
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <Border x:Name="PART_Outer"
+                                CornerRadius="{TemplateBinding CornerRadius}"
+                                BoxShadow="{TemplateBinding CardShadow}">
+                            <Panel>
+                                <Border x:Name="PART_BlurBackdrop"
+                                        IsVisible="{TemplateBinding BlurBackground}"
+                                        CornerRadius="{TemplateBinding CornerRadius}"
+                                        ClipToBounds="True"
+                                        IsHitTestVisible="False" />
+
+                                <vela:VelaGlassRimBorder x:Name="PART_RimBorder"
+                                                         IsVisible="{TemplateBinding BlurBackground}"
+                                                         CornerRadius="{TemplateBinding CornerRadius}"
+                                                         Background="Transparent"
+                                                         BorderThickness="{TemplateBinding RimThickness}"
+                                                         RimStartColor="{DynamicResource VelaGlassRimStartColor}"
+                                                         RimMidColor="{DynamicResource VelaGlassRimMidColor}"
+                                                         RimEndColor="{DynamicResource VelaGlassRimEndColor}"
+                                                         IsHitTestVisible="False" />
+
+                                <Border x:Name="PART_Surface"
+                                        CornerRadius="{TemplateBinding CornerRadius}"
+                                        Background="{TemplateBinding Background}"
+                                        BorderBrush="{TemplateBinding BorderBrush}"
+                                        BorderThickness="{TemplateBinding BorderThickness}"
+                                        ClipToBounds="True">
+                                    <ContentPresenter Name="PART_ContentPresenter"
+                                                      Content="{TemplateBinding Content}"
+                                                      ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                      Padding="{TemplateBinding Padding}"
+                                                      HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                      VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                                </Border>
+                            </Panel>
+                        </Border>
+                    </ControlTemplate>
+                </Setter>
+
+                <Style Selector="^[IsOpaque=True]">
+                    <Setter Property="Background" Value="{DynamicResource KugouCardOpaqueSurfaceBrush}" />
+                    <Setter Property="CardShadow" Value="{DynamicResource VelaShadowRaised}" />
+                </Style>
+
+                <Style Selector="^[IsInteractive=True]:pointerover /template/ Border#PART_Surface">
+                    <Setter Property="BorderBrush" Value="{DynamicResource VelaAccentBrush}" />
+                </Style>
+            </ControlTheme>
+
+            <!-- Transparent FlyoutPresenter so VelaGlassCard / VelaLiquidGlass popovers render without a double Fluent box -->
+            <ControlTheme x:Key="TransparentFlyoutPresenterTheme" TargetType="FlyoutPresenter">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="CornerRadius" Value="0" />
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="ClipToBounds" Value="False" />
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <ContentPresenter Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}" />
+                    </ControlTemplate>
+                </Setter>
+            </ControlTheme>
+
+            <!-- Clean Vela-aligned Button ControlTheme replacing FluentTheme's PART_ContentPresenter hover/press hijack -->
+            <ControlTheme x:Key="{x:Type Button}" TargetType="Button">
+                <Setter Property="ClipToBounds" Value="False" />
+                <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource VelaForegroundBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusControl}" />
+                <Setter Property="Padding" Value="16,7" />
+                <Setter Property="FontSize" Value="{StaticResource VelaTextSm}" />
+                <Setter Property="FontWeight" Value="Medium" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="HorizontalContentAlignment" Value="Center" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Template">
+                    <ControlTemplate>
+                        <Panel>
+                            <ContentPresenter x:Name="PART_ContentPresenter"
+                                              Background="{TemplateBinding Background}"
+                                              BackgroundSizing="{TemplateBinding BackgroundSizing}"
+                                              BorderBrush="{TemplateBinding BorderBrush}"
+                                              BorderThickness="{TemplateBinding BorderThickness}"
+                                              CornerRadius="{TemplateBinding CornerRadius}"
+                                              Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              Padding="{TemplateBinding Padding}"
+                                              RecognizesAccessKey="True"
+                                              HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}" />
+                            <Border x:Name="PART_StateLayer"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    Background="{DynamicResource VelaForegroundBrush}"
+                                    Opacity="0"
+                                    IsHitTestVisible="False" />
+                        </Panel>
+                    </ControlTemplate>
+                </Setter>
+
+                <Style Selector="^:pointerover /template/ Border#PART_StateLayer">
+                    <Setter Property="Opacity" Value="0.06" />
+                </Style>
+                <Style Selector="^:pressed /template/ Border#PART_StateLayer">
+                    <Setter Property="Opacity" Value="0.11" />
+                </Style>
+                <Style Selector="^:disabled">
+                    <Setter Property="Opacity" Value="0.45" />
+                </Style>
+            </ControlTheme>
+        </ResourceDictionary>
+    </Styles.Resources>
+
+    <!-- Disable Avalonia linear sRGB BrushTransition on transparent/surface Vela borders to prevent dark/light hover flash.
+         [IsVisible=True] elevates priority to StyleTrigger so it overrides template LocalValue <Border.Transitions>. -->
+    <Style Selector="vela|VelaNavItem /template/ Border#PART_RowBorder[IsVisible=True],
+                     vela|VelaListBoxItem /template/ Border#PART_Row[IsVisible=True],
+                     vela|VelaAccordionItem /template/ Button#PART_Trigger /template/ Border#PART_TriggerSurface[IsVisible=True],
+                     vela|VelaSelect /template/ Border#Background[IsVisible=True],
+                     vela|VelaComboBox /template/ Border#Background[IsVisible=True],
+                     vela|VelaSettingsRow /template/ Border#PART_Root[IsVisible=True],
+                     vela|VelaInput /template/ Border#PART_Border[IsVisible=True],
+                     vela|VelaSwitch /template/ Border#PART_TrackOff[IsVisible=True],
+                     vela|VelaCheckBox /template/ Border#PART_Box[IsVisible=True],
+                     vela|VelaButton /template/ Border#PART_Border[IsVisible=True],
+                     vela|VelaSplitButton /template/ Button#PART_PrimaryButton /template/ Border#PART_Bg[IsVisible=True],
+                     vela|VelaSplitButton /template/ Button#PART_MenuTrigger /template/ Border#PART_Bg[IsVisible=True]">
+        <Setter Property="Transitions" Value="{x:Null}" />
+    </Style>
+
+    <!-- Zero-SVG vector icon theme tinting -->
+    <Style Selector="localControls|KugouIcon.ThemeSvgIcon">
+        <Setter Property="Foreground" Value="{DynamicResource KugouIconBrush}" />
+    </Style>
+
+    <!-- Clean Vela-aligned Button classes -->
+    <Style Selector="Button.Basic">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusItem}" />
+        <Setter Property="Padding" Value="12,7" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+
+    <Style Selector="Button.WindowControlsButton">
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="28" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="CornerRadius" Value="{StaticResource KaRadiusSm}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Foreground" Value="{DynamicResource VelaTextSecondaryBrush}" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.WindowControlsButton.Close:pointerover">
+        <Setter Property="Background" Value="{DynamicResource VelaDangerBrush}" />
+        <Setter Property="Foreground" Value="White" />
+    </Style>
+    <Style Selector="Button.WindowControlsButton.Close:pointerover /template/ Border#PART_StateLayer">
+        <Setter Property="Opacity" Value="0" />
+    </Style>
+    <Style Selector="Button.WindowControlsButton.Close:pressed /template/ Border#PART_StateLayer">
+        <Setter Property="Opacity" Value="0.14" />
+    </Style>
+
+    <Style Selector="Button.Flat">
+        <Setter Property="MinHeight" Value="{StaticResource VelaControlHeightSm}" />
+        <Setter Property="Background" Value="{DynamicResource VelaAccentBrush}" />
+        <Setter Property="Foreground" Value="{DynamicResource VelaAccentForegroundBrush}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusControl}" />
+        <Setter Property="Padding" Value="16,0" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+
+    <Style Selector="Button.Outlined">
+        <Setter Property="MinHeight" Value="{StaticResource VelaControlHeightSm}" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusControl}" />
+        <Setter Property="Padding" Value="16,0" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+
+    <Style Selector="Button.Standard">
+        <Setter Property="MinHeight" Value="{StaticResource VelaControlHeightSm}" />
+        <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusControl}" />
+        <Setter Property="Padding" Value="16,0" />
+        <Setter Property="Cursor" Value="Hand" />
+    </Style>
+
+    <!-- Ambient shader mode: lightweight translucent surfaces (zero per-card blur overhead) -->
+    <Style Selector="Border#WindowHost:not(.custom-bg) localControls|KugouGlassCard.SurfacePanel">
+        <Setter Property="BlurBackground" Value="False" />
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientPanelSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource KugouAmbientBorderBrush}" />
+    </Style>
+
+    <!-- Translucent input & interactive controls so selects, inputs, switches, sliders, and segmented controls blend naturally over the ambient/custom glass surface -->
+    <Style Selector="Border#WindowHost vela|VelaSelect">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaSelect:pointerover /template/ Border#Background,
+                     Border#WindowHost vela|VelaSelect:dropdownopen /template/ Border#Background">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource KugouAmbientControlBorderHoverBrush}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost vela|VelaComboBox">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaComboBox:pointerover /template/ Border#PART_Anchor,
+                     Border#WindowHost vela|VelaComboBox:dropdownopen /template/ Border#PART_Anchor">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource KugouAmbientControlBorderHoverBrush}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost vela|VelaInput">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaInput:pointerover:not(:error) /template/ Border#PART_Border">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource KugouAmbientControlBorderHoverBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaInput:focus:not(:error) /template/ Border#PART_Border">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaAccentBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaInput:disabled /template/ Border#PART_Border">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost vela|VelaSegmentedControl">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaSegmentedControl /template/ Border#PART_Indicator[IsVisible=True]">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSelectedBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost vela|VelaSwitch /template/ Border#PART_TrackOff[IsVisible=True]">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientTrackBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaSwitch:pointerover /template/ Border#PART_TrackOff">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientTrackHoverBrush}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost vela|VelaElasticSlider:not(.MediaDark) /template/ Border#PART_Track[IsVisible=True]">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientTrackBrush}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost vela|VelaCheckBox /template/ Border#PART_Box[IsVisible=True]">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource KugouAmbientControlBorderHoverBrush}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost vela|VelaButton:secondary">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaButton:secondary:pointerover /template/ Border#PART_Border">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlHoverBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource KugouAmbientControlBorderHoverBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaButton:ghost:pointerover /template/ Border#PART_Border">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaButton:danger">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaButton:danger:pointerover /template/ Border#PART_Border">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlHoverBrush}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost vela|VelaColorPicker /template/ Button#PART_Trigger[IsVisible=True]">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaColorPicker /template/ Button#PART_Trigger /template/ Border#PART_Bg[IsVisible=True]">
+        <Setter Property="Transitions" Value="{x:Null}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaColorPicker:pointerover /template/ Button#PART_Trigger[IsVisible=True]">
+        <Setter Property="BorderBrush" Value="{DynamicResource KugouAmbientControlBorderHoverBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaColorPicker /template/ Button#PART_Trigger:pointerover /template/ Border#PART_Bg">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlHoverBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaColorPicker:open /template/ Button#PART_Trigger[IsVisible=True]">
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaAccentBrush}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost vela|VelaEmptyState /template/ Border">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientPanelSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaEmptyState.SurfaceTransparent /template/ Border">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaEmptyState /template/ Border#PART_IconBadge">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost vela|VelaSkeleton">
+        <Setter Property="Background" Value="{DynamicResource KugouAmbientTrackBrush}" />
+    </Style>
+
+    <!-- Custom-background mode: 3-tier surface clarity (Clear / Mist / Frosted) -->
+    <Style Selector="Border#WindowHost.custom-bg.custom-bg-clear localControls|KugouGlassCard.SurfacePanel">
+        <Setter Property="BlurBackground" Value="False" />
+        <Setter Property="BlurRadius" Value="0" />
+        <Setter Property="Background" Value="{DynamicResource KugouGlassClearPanelSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        <Setter Property="CardShadow" Value="0 0 0 0 Transparent" />
+    </Style>
+    <Style Selector="Border#WindowHost.custom-bg.custom-bg-mist localControls|KugouGlassCard.SurfacePanel">
+        <Setter Property="BlurBackground" Value="True" />
+        <Setter Property="BlurRadius" Value="6" />
+        <Setter Property="Background" Value="{DynamicResource KugouGlassMistPanelSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        <Setter Property="CardShadow" Value="{DynamicResource VelaShadowResting}" />
+    </Style>
+    <Style Selector="Border#WindowHost.custom-bg.custom-bg-frosted localControls|KugouGlassCard.SurfacePanel">
+        <Setter Property="BlurBackground" Value="True" />
+        <Setter Property="BlurRadius" Value="14" />
+        <Setter Property="Background" Value="{DynamicResource KugouGlassFrostedPanelSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        <Setter Property="CardShadow" Value="{DynamicResource VelaShadowResting}" />
+    </Style>
+
+    <Style Selector="Border#WindowHost.custom-bg.custom-bg-clear localControls|SettingsCard">
+        <Setter Property="CardBackground" Value="{DynamicResource KugouGlassClearSubtleSurfaceBrush}" />
+        <Setter Property="CardBorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        <Setter Property="DividerBrush" Value="{DynamicResource VelaGlassDividerBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost.custom-bg.custom-bg-mist localControls|SettingsCard">
+        <Setter Property="CardBackground" Value="{DynamicResource KugouGlassMistSubtleSurfaceBrush}" />
+        <Setter Property="CardBorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        <Setter Property="DividerBrush" Value="{DynamicResource VelaGlassDividerBrush}" />
+    </Style>
+    <Style Selector="Border#WindowHost.custom-bg.custom-bg-frosted localControls|SettingsCard">
+        <Setter Property="CardBackground" Value="{DynamicResource KugouGlassFrostedSubtleSurfaceBrush}" />
+        <Setter Property="CardBorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        <Setter Property="DividerBrush" Value="{DynamicResource VelaGlassDividerBrush}" />
+    </Style>
+
+    <Style Selector="Border.LoadingMorePill">
+        <Setter Property="HorizontalAlignment" Value="Center" />
+        <Setter Property="VerticalAlignment" Value="Bottom" />
+        <Setter Property="Margin" Value="0,0,0,92" />
+        <Setter Property="Padding" Value="14,7" />
+        <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusPill}" />
+        <Setter Property="Background" Value="{DynamicResource KugouCardSurfaceBrush}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource VelaBorderBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BoxShadow" Value="{DynamicResource VelaShadowResting}" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
+</Styles>

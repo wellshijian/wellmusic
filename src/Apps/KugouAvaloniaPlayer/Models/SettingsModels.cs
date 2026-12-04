@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using KuGou.Net.Abstractions;
 using KugouAvaloniaPlayer.Services.DesktopLyric;
 using SimpleAudio;
+using Vela.Avalonia.Tokens;
 
 namespace KugouAvaloniaPlayer.Models;
 
@@ -83,6 +84,13 @@ public enum NowPlayingBackgroundSource
 {
     Cover,
     CustomImage
+}
+
+public enum CustomBackgroundSurfaceStyle
+{
+    Clear,
+    Mist,
+    Frosted
 }
 
 public enum FoliaVisualizerBackgroundMode
@@ -208,11 +216,12 @@ public class AppSettings
     public string? LastJellyfinServerFingerprint { get; set; }
     public bool AutoCheckUpdate { get; set; } = true;
     public bool LinuxUseFullWindowDecorations { get; set; }
-    /// <summary>强制合成器使用 OpenGL 系列后端（跳过 Vulkan / Metal），默认开启，重启后生效；启动时由 GraphicsBackendSelection 提前读取。</summary>
-    public bool PreferOpenGlRendering { get; set; } = true;
     public bool UseCustomBackgroundImage { get; set; }
     public string? CustomBackgroundImagePath { get; set; }
-    public double CustomBackgroundImageOpacity { get; set; } = 0.35;
+    public double CustomBackgroundImageOpacity { get; set; } = 0.55;
+    public double CustomBackgroundImageBlurRadius { get; set; } = 0;
+    public CustomBackgroundSurfaceStyle CustomBackgroundSurfaceStyle { get; set; } = CustomBackgroundSurfaceStyle.Clear;
+    public VelaSurfaceMaterial BottomPlaybackBarMaterial { get; set; } = VelaSurfaceMaterial.LiquidGlass;
 
     public string EQPreset { get; set; } = "原声";
 

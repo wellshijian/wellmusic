@@ -1,7 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:kc="clr-namespace:KugouAvaloniaPlayer.Controls"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:KugouAvaloniaPlayer.ViewModels"
-             xmlns:suki="https://github.com/kikipoulet/SukiUI"
              xmlns:localControls="using:KugouAvaloniaPlayer.Controls"
              xmlns:behaviors="using:KugouAvaloniaPlayer.Behaviors"
              x:Class="KugouAvaloniaPlayer.Views.SingerView"
@@ -22,7 +22,6 @@
             LoadingText="正在加载..."
             LoadingMoreText="正在加载更多..."
             ListPadding="0,0,0,50"
-            TitleFontSize="24"
             HeroDropdownItems="{Binding SortOptions}"
             HeroDropdownSelectedItem="{Binding CurrentSortText, Mode=TwoWay}"
              />
@@ -39,17 +38,16 @@
                 BackCommand="{Binding $parent[localControls:KugouWindow].((vm:MainWindowViewModel)DataContext).NavigateBackCommand}"
                 LoadingText="正在加载专辑..."
                 ListPadding="0,0,0,50"
-                TitleFontSize="24"
                 HeroDropdownItems="{Binding SortOptions}"
                 HeroDropdownSelectedItem="{Binding CurrentSortText, Mode=TwoWay}"
                 ShowSongList="False"
                 ShowPlayAllButton="False" />
 
-            <suki:GlassCard Grid.Row="1"
-                            Classes="CollectionPanel"
-                            Margin="0,15,0,0"
+            <kc:KugouGlassCard Grid.Row="1"
+                            Classes="CollectionPanel SurfacePanel"
+                            Margin="0,12,0,0"
                             Padding="22,16,22,0"
-                            CornerRadius="18">
+                            CornerRadius="{StaticResource KaRadiusCard}">
                 <Grid>
                     <ScrollViewer Padding="0,0,0,50"
                                   VerticalScrollBarVisibility="Auto"
@@ -76,26 +74,38 @@
 
                     <StackPanel VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
+                                Margin="0,0,0,76"
+                                IsHitTestVisible="False"
                                 IsVisible="{Binding IsLoadingAlbums}"
                                 Spacing="10">
-                        <suki:Loading Width="40" Height="40" />
+                        <kc:KugouLoading Width="40"
+                                         Height="40"
+                                         HorizontalAlignment="Center" />
                         <TextBlock Text="正在加载专辑..."
-                                   Foreground="{DynamicResource SukiLiquid2}" />
+                                   HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource VelaTextSecondaryBrush}" />
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal"
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Bottom"
-                                Margin="10"
-                                Spacing="10"
-                                IsVisible="{Binding IsLoadingMoreAlbums}">
-                        <suki:Loading Width="20" Height="20" />
-                        <TextBlock Text="正在加载更多专辑..."
-                                   VerticalAlignment="Center"
-                                   Foreground="{DynamicResource SukiLiquid2}" />
-                    </StackPanel>
+                    <Border Classes="LoadingMorePill">
+                        <Border.IsVisible>
+                            <MultiBinding Converter="{x:Static BoolConverters.And}">
+                                <Binding Path="IsLoadingMoreAlbums" />
+                                <Binding Path="!IsLoadingAlbums" />
+                            </MultiBinding>
+                        </Border.IsVisible>
+                        <StackPanel Orientation="Horizontal"
+                                    Spacing="10">
+                            <kc:KugouLoading Width="18"
+                                             Height="18"
+                                             VerticalAlignment="Center" />
+                            <TextBlock Text="正在加载更多专辑..."
+                                       FontSize="{StaticResource VelaTextXs}"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource VelaTextSecondaryBrush}" />
+                        </StackPanel>
+                    </Border>
                 </Grid>
-            </suki:GlassCard>
+            </kc:KugouGlassCard>
         </Grid>
 
         <localControls:SongCollectionDetailView
@@ -113,10 +123,9 @@
             LoadingText="正在加载专辑..."
             LoadingMoreText="正在加载更多..."
             ListPadding="0,0,0,50"
-            TitleFontSize="24"
             ShowAddLoadedSongsToQueueButton="True"
             HeroActionCommand="{Binding CollectAlbumCommand}"
-            HeroActionIconData="{x:Static suki:Icons.Star}"
+            HeroActionIconData="{x:Static kc:KugouIcons.Star}"
             HeroActionIsVisible="True" />
     </Grid>
 </UserControl>

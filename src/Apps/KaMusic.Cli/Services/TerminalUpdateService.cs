@@ -129,7 +129,7 @@ internal sealed class TerminalUpdateService
         }
 
         var asmVer = typeof(TerminalUpdateService).Assembly.GetName().Version;
-        return asmVer != null ? $"{asmVer.Major}.{asmVer.Minor}.{Math.Max(0, asmVer.Build)}" : "4.3.2";
+        return asmVer != null ? $"{asmVer.Major}.{asmVer.Minor}.{Math.Max(0, asmVer.Build)}" : "5.0.1";
     }
 
     private static string NormalizeVersion(string raw)

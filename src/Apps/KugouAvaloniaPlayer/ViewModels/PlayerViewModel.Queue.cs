@@ -10,19 +10,53 @@ using CommunityToolkit.Mvvm.Input;
 using KugouAvaloniaPlayer.Models;
 using KugouAvaloniaPlayer.Services;
 using Microsoft.Extensions.Logging;
-using SukiUI.Toasts;
 
 namespace KugouAvaloniaPlayer.ViewModels;
 
 public partial class PlayerViewModel
 {
+    public bool CanReorderDisplayPlaybackQueue => !IsPersonalFmSessionActive && DisplayPlaybackQueue.Count > 1;
+
     private void OnPlaybackQueueCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         if (IsPersonalFmSessionActive)
             return;
 
+        if (e.Action == NotifyCollectionChangedAction.Move &&
+            e.OldStartingIndex >= 0 &&
+            e.NewStartingIndex >= 0 &&
+            e.OldItems?.Count == 1)
+        {
+            SyncDisplayPlaybackQueueMove(e.OldStartingIndex, e.NewStartingIndex);
+            SchedulePlaybackQueueCacheSave();
+            return;
+        }
+
         SyncDisplayPlaybackQueue();
         SchedulePlaybackQueueCacheSave();
+    }
+
+    private void SyncDisplayPlaybackQueueMove(int oldIndex, int newIndex)
+    {
+        void Update()
+        {
+            if (IsPersonalFmSessionActive ||
+                DisplayPlaybackQueue.Count != _queueManager.PlaybackQueue.Count ||
+                oldIndex < 0 || oldIndex >= DisplayPlaybackQueue.Count ||
+                newIndex < 0 || newIndex >= DisplayPlaybackQueue.Count)
+            {
+                SyncDisplayPlaybackQueue();
+                return;
+            }
+
+            if (oldIndex != newIndex)
+                DisplayPlaybackQueue.Move(oldIndex, newIndex);
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+            Update();
+        else
+            Dispatcher.UIThread.Post(Update);
     }
 
     private void SyncDisplayPlaybackQueue()
@@ -37,12 +71,33 @@ public partial class PlayerViewModel
 
             OnPropertyChanged(nameof(DisplayPlaybackQueueCount));
             OnPropertyChanged(nameof(HasDisplayPlaybackQueue));
+            OnPropertyChanged(nameof(CanReorderDisplayPlaybackQueue));
         }
 
         if (Dispatcher.UIThread.CheckAccess())
             Update();
         else
             Dispatcher.UIThread.Post(Update);
+    }
+
+    public bool MoveQueueItem(int oldIndex, int newIndex)
+    {
+        if (IsPersonalFmSessionActive)
+            return false;
+
+        var previousUpcoming = GetUpcomingSong();
+        if (!_queueManager.Move(oldIndex, newIndex))
+            return false;
+
+        var currentUpcoming = GetUpcomingSong();
+        if (!ReferenceEquals(previousUpcoming, currentUpcoming))
+        {
+            ResetTransitionPipeline(true);
+            if (_loadCancellation is { IsCancellationRequested: false } cts)
+                _ = EnsurePreparedNextTrackAsync(_playRequestVersion, cts.Token);
+        }
+
+        return true;
     }
 
     private void AddLoadedSongsToQueue(IReadOnlyList<SongItem> songs)
@@ -122,6 +177,8 @@ public partial class PlayerViewModel
             _player.Pause();
             IsPlayingAudio = false;
             _playbackTimer.Stop();
+            _historyService.FlushListening();
+            ResetPlaybackWatchdog();
             ResetVisualizerBars();
         }
         else
@@ -132,7 +189,17 @@ public partial class PlayerViewModel
                 return;
             }
 
-            _player.Play();
+            if (!_player.Play())
+            {
+                if (CurrentPlayingSong != null)
+                {
+                    _ = PlaySongAsync(CurrentPlayingSong);
+                }
+
+                return;
+            }
+
+            ResetPlaybackWatchdog();
             IsPlayingAudio = true;
             _playbackTimer.Start();
         }
@@ -306,14 +373,18 @@ public partial class PlayerViewModel
     {
         CancelAndDisposeDelayedVisualSwitchCancellation();
         ResetTransitionPipeline(true);
+        ClearPendingSeeks();
+        ResetPlaybackWatchdog();
+        IsDraggingProgress = false;
         _playbackTimer.Stop();
         _playbackCoordinator.InvalidatePendingLoads();
         _player.Stop();
+        _historyService.OnPlaybackStopped();
         IsPlayingAudio = false;
         CurrentLyricLine = null;
         CurrentLyricIndex = -1;
         NextLyricLine = null;
-        CurrentPositionSeconds = 0;
+        SetCurrentPositionSilently(0);
         _lyricsService.Clear();
         Interlocked.Increment(ref _lyricsLoadVersion);
         CompleteNowPlayingLyricsTransition();
@@ -347,7 +418,7 @@ public partial class PlayerViewModel
                 DisplayedPlayingSong = currentSong;
                 IsLiked = _favoriteService.IsLiked(currentSong.Hash);
                 TotalDurationSeconds = currentSong.DurationSeconds;
-                CurrentPositionSeconds = 0;
+                SetCurrentPositionSilently(0);
                 IsPlayingAudio = false;
                 SyncDisplayPlaybackQueue();
             }
@@ -434,6 +505,8 @@ public partial class PlayerViewModel
 
     private void OnPlaybackEnded()
     {
+        _historyService.OnTrackCompleted();
+
         if (IsPersonalFmSessionActive)
         {
             Dispatcher.UIThread.Post(async () => await PlayNextPersonalFmAsync(true));

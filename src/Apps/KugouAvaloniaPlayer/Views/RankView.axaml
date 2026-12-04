@@ -1,7 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:kc="clr-namespace:KugouAvaloniaPlayer.Controls"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:KugouAvaloniaPlayer.ViewModels"
-             xmlns:suki="https://github.com/kikipoulet/SukiUI"
              xmlns:localControls="using:KugouAvaloniaPlayer.Controls"
              xmlns:behaviors="using:KugouAvaloniaPlayer.Behaviors"
              xmlns:asyncImageLoader="clr-namespace:AsyncImageLoader;assembly=AsyncImageLoader.Avalonia"
@@ -16,7 +16,7 @@
             <Setter Property="Margin" Value="0,0,14,14" />
             <Setter Property="Cursor" Value="Hand" />
             <Setter Property="RenderTransformOrigin" Value="50%,50%" />
-            <Setter Property="RenderTransform" Value="translateY(0px) scale(1)" />
+            <Setter Property="RenderTransform" Value="scale(1)" />
             <Setter Property="Transitions">
                 <Transitions>
                     <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.18" />
@@ -24,12 +24,16 @@
             </Setter>
         </Style>
 
+        <Style Selector="Button.RankCompactCard /template/ Border#PART_StateLayer">
+            <Setter Property="IsVisible" Value="False" />
+        </Style>
+
         <Style Selector="Button.RankCompactCard:pointerover">
-            <Setter Property="RenderTransform" Value="translateY(-3px) scale(1.03)" />
+            <Setter Property="RenderTransform" Value="scale(1.025)" />
         </Style>
 
         <Style Selector="Button.RankCompactCard:pressed">
-            <Setter Property="RenderTransform" Value="translateY(0px) scale(0.98)" />
+            <Setter Property="RenderTransform" Value="scale(0.98)" />
         </Style>
     </UserControl.Styles>
 
@@ -40,10 +44,10 @@
                         Command="{Binding NavigateBackCommand}"
                         Cursor="Hand"
                         ToolTip.Tip="返回发现">
-                    <PathIcon Data="{x:Static suki:Icons.ChevronLeft}" Foreground="{DynamicResource SukiLowText}" />
+                    <PathIcon Data="{x:Static kc:KugouIcons.ChevronLeft}" Foreground="{DynamicResource VelaTextSecondaryBrush}" />
                 </Button>
                 <TextBlock Text="排行榜"
-                           FontSize="28"
+                           FontSize="{StaticResource VelaText2xl}"
                            FontWeight="Bold"
                            VerticalAlignment="Center" />
             </StackPanel>
@@ -55,8 +59,8 @@
                             <StackPanel Margin="0,0,0,22">
                                 <TextBlock Text="{Binding Title}"
                                            Margin="0,0,0,12"
-                                           FontSize="20"
-                                           FontWeight="Bold" />
+                                           FontSize="{StaticResource VelaTextLg}"
+                                           FontWeight="SemiBold" />
 
                                 <ItemsControl ItemsSource="{Binding Items}">
                                     <ItemsControl.ItemsPanel>
@@ -74,16 +78,16 @@
                                                 <StackPanel Spacing="8" Margin="0,5,0,0">
                                                     <Border Width="132"
                                                             Height="132"
-                                                            CornerRadius="14"
+                                                            CornerRadius="{StaticResource VelaRadiusItem}"
                                                             ClipToBounds="True"
-                                                            Background="{StaticResource SukiPrimaryColorLow}">
+                                                            Background="{DynamicResource VelaSurfaceMutedBrush}">
                                                         <Image asyncImageLoader:ImageLoader.Source="{Binding Cover}"
                                                                behaviors:ImageRenderOptions.InterpolationSource="{Binding Cover}"
                                                                Stretch="UniformToFill" />
                                                     </Border>
 
                                                     <TextBlock Text="{Binding Name}"
-                                                               FontSize="12"
+                                                               FontSize="{StaticResource VelaTextXs}"
                                                                FontWeight="SemiBold"
                                                                TextWrapping="Wrap"
                                                                TextTrimming="CharacterEllipsis"

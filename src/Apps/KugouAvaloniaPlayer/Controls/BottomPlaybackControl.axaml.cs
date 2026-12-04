@@ -1,138 +1,279 @@
 using System;
+using System.ComponentModel;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Controls.Primitives;
-using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using KugouAvaloniaPlayer.ViewModels;
+using Vela.Avalonia.Controls;
+using Vela.Avalonia.Tokens;
 
 namespace KugouAvaloniaPlayer.Controls;
 
 public partial class BottomPlaybackControl : UserControl
 {
-    private const double QueueFlyoutRightInset = 20;
-    private Flyout? _queueFlyout;
-    private TopLevel? _lightDismissTopLevel;
+    private static readonly string[] PlaybackSpeedOptions = ["0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"];
+    private static readonly TimeSpan MiniPlayerHideDelay = TimeSpan.FromMilliseconds(220);
+
+    private VelaContextMenu? _speedMenu;
+    private PlaybackQueueControl? _queueControl;
+    private MainWindowViewModel? _mainWindowVm;
+    private NowPlayingViewModel? _nowPlayingVm;
+    private VelaSurfaceMaterial? _appliedMaterial;
+    private CancellationTokenSource? _miniPlayerHideCts;
 
     public BottomPlaybackControl()
     {
         InitializeComponent();
+        DataContextChanged += OnDataContextChanged;
+        SyncMiniPlayerMaterial(VelaSurfaceMaterial.LiquidGlass);
     }
 
-    private void QueueFlyout_OnOpening(object? sender, EventArgs e)
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        if (sender is not Flyout flyout)
-            return;
-
-        _queueFlyout = flyout;
-
-        var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel == null)
-            return;
-
-        var queueButtonTopLeft = QueueButton.TranslatePoint(new Point(0, 0), topLevel);
-        if (queueButtonTopLeft is null)
-            return;
-
-        var buttonRight = queueButtonTopLeft.Value.X + QueueButton.Bounds.Width;
-        flyout.HorizontalOffset = topLevel.Bounds.Width - QueueFlyoutRightInset - buttonRight;
+        base.OnAttachedToVisualTree(e);
+        HookViewModels();
     }
 
-    private void QueueFlyout_OnOpened(object? sender, EventArgs e)
+    private void OnDataContextChanged(object? sender, EventArgs e)
     {
-        _queueFlyout = sender as Flyout;
-
-        var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel == null || ReferenceEquals(_lightDismissTopLevel, topLevel))
-            return;
-
-        DetachLightDismissHandler();
-
-        _lightDismissTopLevel = topLevel;
-        topLevel.AddHandler(
-            PointerPressedEvent,
-            OnTopLevelPointerPressed,
-            RoutingStrategies.Tunnel,
-            handledEventsToo: true);
+        HookViewModels();
     }
 
-    private void QueueFlyout_OnClosed(object? sender, EventArgs e)
+    private void HookViewModels()
     {
-        _queueFlyout = sender as Flyout;
-        DetachLightDismissHandler();
+        var nextMain = DataContext as MainWindowViewModel;
+        if (!ReferenceEquals(_mainWindowVm, nextMain))
+        {
+            if (_mainWindowVm is not null)
+                _mainWindowVm.PropertyChanged -= OnMainWindowPropertyChanged;
+
+            _mainWindowVm = nextMain;
+            if (_mainWindowVm is not null)
+                _mainWindowVm.PropertyChanged += OnMainWindowPropertyChanged;
+        }
+
+        SyncMiniPlayerMaterial(_mainWindowVm?.BottomPlaybackBarMaterial ?? VelaSurfaceMaterial.LiquidGlass);
+
+        var nextNowPlaying = nextMain?.NowPlaying;
+        if (ReferenceEquals(_nowPlayingVm, nextNowPlaying))
+        {
+            SyncMiniPlayerVisibility(immediate: true);
+            return;
+        }
+
+        if (_nowPlayingVm is not null)
+            _nowPlayingVm.PropertyChanged -= OnNowPlayingPropertyChanged;
+
+        _nowPlayingVm = nextNowPlaying;
+        if (_nowPlayingVm is not null)
+            _nowPlayingVm.PropertyChanged += OnNowPlayingPropertyChanged;
+
+        SyncMiniPlayerVisibility(immediate: true);
+    }
+
+    private void OnMainWindowPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainWindowViewModel.BottomPlaybackBarMaterial) && _mainWindowVm is not null)
+            SyncMiniPlayerMaterial(_mainWindowVm.BottomPlaybackBarMaterial);
+    }
+
+    private void SyncMiniPlayerMaterial(VelaSurfaceMaterial material)
+    {
+        if (_appliedMaterial == material)
+            return;
+
+        _appliedMaterial = material;
+
+        switch (material)
+        {
+            case VelaSurfaceMaterial.LiquidGlass:
+                LiquidGlassSurface.Classes.Set("frosted", false);
+                LiquidGlassSurface.IsVisible = true;
+                LiquidGlassSurface.BlurRadius = 12.0;
+                GlassCardSurface.BlurBackground = false;
+                GlassCardSurface.IsVisible = false;
+                SolidSurface.IsVisible = false;
+                break;
+
+            case VelaSurfaceMaterial.Frosted:
+                LiquidGlassSurface.Classes.Set("frosted", true);
+                LiquidGlassSurface.IsVisible = true;
+                LiquidGlassSurface.BlurRadius = 18.0;
+                GlassCardSurface.BlurBackground = false;
+                GlassCardSurface.IsVisible = false;
+                SolidSurface.IsVisible = false;
+                break;
+
+            case VelaSurfaceMaterial.GlassCard:
+                LiquidGlassSurface.BlurRadius = 0.0;
+                LiquidGlassSurface.IsVisible = false;
+                GlassCardSurface.IsVisible = true;
+                GlassCardSurface.BlurBackground = true;
+                SolidSurface.IsVisible = false;
+                break;
+
+            default:
+                LiquidGlassSurface.BlurRadius = 0.0;
+                LiquidGlassSurface.IsVisible = false;
+                GlassCardSurface.BlurBackground = false;
+                GlassCardSurface.IsVisible = false;
+                SolidSurface.IsVisible = true;
+                break;
+        }
+    }
+
+    private void OnNowPlayingPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(NowPlayingViewModel.IsOpen))
+            SyncMiniPlayerVisibility(immediate: false);
+    }
+
+    private void SyncMiniPlayerVisibility(bool immediate)
+    {
+        CancelMiniPlayerHide();
+
+        var isOpen = _nowPlayingVm?.IsOpen == true;
+        if (!isOpen)
+        {
+            MiniPlayer.IsVisible = true;
+            return;
+        }
+
+        VolumeButton.Collapse(immediate);
+
+        if (immediate)
+        {
+            MiniPlayer.IsVisible = false;
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _miniPlayerHideCts = cts;
+        _ = HideMiniPlayerAfterFadeAsync(cts);
+    }
+
+    private async Task HideMiniPlayerAfterFadeAsync(CancellationTokenSource cts)
+    {
+        try
+        {
+            await Task.Delay(MiniPlayerHideDelay, cts.Token);
+            if (cts.IsCancellationRequested)
+                return;
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ReferenceEquals(_miniPlayerHideCts, cts) && _nowPlayingVm?.IsOpen == true)
+                    MiniPlayer.IsVisible = false;
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            if (ReferenceEquals(_miniPlayerHideCts, cts))
+                _miniPlayerHideCts = null;
+            cts.Dispose();
+        }
+    }
+
+    private void CancelMiniPlayerHide()
+    {
+        var cts = _miniPlayerHideCts;
+        _miniPlayerHideCts = null;
+        cts?.Cancel();
+    }
+
+    private void QueueButton_OnClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel vm)
+            return;
+
+        var drawerHost = this.FindAncestorOfType<VelaDrawerHost>();
+        if (drawerHost is null)
+            return;
+
+        if (drawerHost.IsDrawerOpen)
+        {
+            drawerHost.Close();
+            return;
+        }
+
+        _queueControl ??= new PlaybackQueueControl();
+        _queueControl.DataContext = vm;
+
+        _ = drawerHost.ShowAsync(_queueControl, new VelaDrawerOptions
+        {
+            Title = "播放列表",
+            Side = VelaDrawerSide.Right,
+            Width = 380,
+            Material = VelaSurfaceMaterial.GlassCard,
+            ShowHeader = true,
+            WrapInScrollViewer = false,
+            BodyPadding = new Thickness(0),
+            CloseOnBackdropClick = true
+        });
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        _queueFlyout?.Hide();
-        _queueFlyout = null;
-        DetachLightDismissHandler();
+        CancelMiniPlayerHide();
+        if (_mainWindowVm is not null)
+        {
+            _mainWindowVm.PropertyChanged -= OnMainWindowPropertyChanged;
+            _mainWindowVm = null;
+        }
+        if (_nowPlayingVm is not null)
+        {
+            _nowPlayingVm.PropertyChanged -= OnNowPlayingPropertyChanged;
+            _nowPlayingVm = null;
+        }
+        if (_queueControl is not null)
+        {
+            _queueControl.DataContext = null;
+            _queueControl = null;
+        }
+        _speedMenu?.Close();
+        _speedMenu = null;
         base.OnDetachedFromVisualTree(e);
     }
 
-    private void DetachLightDismissHandler()
+    private void PlaybackSpeedButton_OnClick(object? sender, RoutedEventArgs e)
     {
-        _lightDismissTopLevel?.RemoveHandler(
-            PointerPressedEvent,
-            OnTopLevelPointerPressed);
-        _lightDismissTopLevel = null;
-    }
-
-    private void OnTopLevelPointerPressed(object? sender, PointerPressedEventArgs e)
-    {
-        if (_queueFlyout is not { IsOpen: true })
+        if (sender is not Control button || DataContext is not MainWindowViewModel vm)
             return;
 
-        if (e.Source is not Visual source)
+        _speedMenu ??= new VelaContextMenu
         {
-            _queueFlyout.Hide();
-            return;
+            Placement = PlacementMode.Top,
+            VerticalOffset = -8,
+            MenuMinWidth = 124
+        };
+
+        _speedMenu.Items.Clear();
+        var currentSpeed = vm.Player.PlaybackSpeedSelection;
+        foreach (var option in PlaybackSpeedOptions)
+        {
+            _speedMenu.Items.Add(new VelaMenuItem
+            {
+                Header = option,
+                IsChecked = string.Equals(currentSpeed, option, StringComparison.OrdinalIgnoreCase),
+                Command = vm.Player.SetPlaybackSpeedOptionCommand,
+                CommandParameter = option
+            });
         }
 
-        if (source == QueueButton || IsDescendantOf(source, QueueButton))
-            return;
-
-        if (source == QueueFlyoutContent || IsDescendantOf(source, QueueFlyoutContent))
-            return;
-
-        _queueFlyout.Hide();
+        _speedMenu.ShowAt(button, showAtPointer: false);
     }
 
-    private static bool IsDescendantOf(Visual source, Visual ancestor)
+    private void VolumeButton_OnMuteToggled(object? sender, EventArgs e)
     {
-        foreach (var currentAncestor in source.GetVisualAncestors())
-        {
-            if (ReferenceEquals(currentAncestor, ancestor))
-                return true;
-        }
-
-        return false;
-    }
-
-    private void VolumeButton_OnPointerEntered(object? sender, PointerEventArgs e) {
-        if (sender is not Button button)
-            return;
-        FlyoutBase.ShowAttachedFlyout(button);
-        VolumeSlider.Focus();
-    }
-
-    private void VolumeButton_OnClick(object? sender, RoutedEventArgs e) {
         if (DataContext is not MainWindowViewModel vm)
             return;
         vm.Player.ToggleMute();
-        e.Handled = true;
-    }
-
-    private void VolumeSlider_OnPointerWheelChanged(object? sender, PointerWheelEventArgs e) {
-        if (DataContext is not MainWindowViewModel vm)
-            return;
-        vm.Player.MusicVolume = Math.Clamp((float)(vm.Player.MusicVolume+0.01f* e.Delta.Y), 0f, 1f);
-    }
-    
-    private void VolumeButton_OnPointerWheelChanged(object? sender, PointerWheelEventArgs e) {
-        if (DataContext is not MainWindowViewModel vm)
-            return;
-        vm.Player.MusicVolume = Math.Clamp((float)(vm.Player.MusicVolume+0.05f* e.Delta.Y), 0f, 1f);
     }
 }

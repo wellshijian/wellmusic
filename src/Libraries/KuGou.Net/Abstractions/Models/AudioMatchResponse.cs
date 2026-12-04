@@ -15,7 +15,9 @@ public record AudioMatchResponse : KgBaseModel
 
     [property: JsonPropertyName("process")] public JsonElement? Process { get; set; }
 
-    [property: JsonPropertyName("data")] public List<AudioMatchItem> Data { get; set; } = [];
+    [property: JsonPropertyName("data")]
+    [property: JsonConverter(typeof(AudioMatchItemListJsonConverter))]
+    public List<AudioMatchItem> Data { get; set; } = [];
 }
 
 /// <summary>
@@ -64,13 +66,14 @@ public record AudioMatchItem
 
     [property: JsonPropertyName("dist_nomelody")] public double? DistanceNoMelody { get; set; }
 
-    [property: JsonPropertyName("timeoffset")] public int? TimeOffset { get; set; }
+    // 服务端对候选结果的偏移/时长字段类型不稳定，可能返回小数（如 12.48），统一按 double 解析避免 FormatInt32 异常。
+    [property: JsonPropertyName("timeoffset")] public double? TimeOffset { get; set; }
 
-    [property: JsonPropertyName("timelength_128")] public long? TimeLength128 { get; set; }
+    [property: JsonPropertyName("timelength_128")] public double? TimeLength128 { get; set; }
 
-    [property: JsonPropertyName("timelength_320")] public long? TimeLength320 { get; set; }
+    [property: JsonPropertyName("timelength_320")] public double? TimeLength320 { get; set; }
 
-    [property: JsonPropertyName("timelength_flac")] public long? TimeLengthFlac { get; set; }
+    [property: JsonPropertyName("timelength_flac")] public double? TimeLengthFlac { get; set; }
 
     [property: JsonPropertyName("privilege")] public int? Privilege { get; set; }
 
@@ -80,7 +83,9 @@ public record AudioMatchItem
 
     [property: JsonPropertyName("lyric_id")] public long? LyricId { get; set; }
 
-    [property: JsonPropertyName("authors")] public List<AudioMatchAuthor> Authors { get; set; } = [];
+    [property: JsonPropertyName("authors")]
+    [property: JsonConverter(typeof(AudioMatchAuthorListJsonConverter))]
+    public List<AudioMatchAuthor> Authors { get; set; } = [];
 
     [property: JsonPropertyName("album")]
     [property: JsonConverter(typeof(AudioMatchAlbumListJsonConverter))]
@@ -114,6 +119,41 @@ public record AudioMatchAlbum
 }
 
 /// <summary>
+///     兼容 data 字段在未识别到歌曲时返回 "" / {} / null，或在命中时返回数组/单对象。
+/// </summary>
+public sealed class AudioMatchItemListJsonConverter : JsonConverter<List<AudioMatchItem>>
+{
+    public override List<AudioMatchItem> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.Null:
+            case JsonTokenType.String:
+                return [];
+            case JsonTokenType.StartArray:
+                return JsonSerializer.Deserialize(ref reader, AppJsonContext.Default.ListAudioMatchItem) ?? [];
+            case JsonTokenType.StartObject:
+            {
+                using var document = JsonDocument.ParseValue(ref reader);
+                var root = document.RootElement;
+                if (!root.EnumerateObject().Any())
+                    return [];
+
+                var item = root.Deserialize(AppJsonContext.Default.AudioMatchItem);
+                return item is null ? [] : [item];
+            }
+            default:
+                throw new JsonException($"Unexpected token {reader.TokenType} when parsing audio match data list.");
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, List<AudioMatchItem> value, JsonSerializerOptions options)
+    {
+        JsonSerializer.Serialize(writer, value, AppJsonContext.Default.ListAudioMatchItem);
+    }
+}
+
+/// <summary>
 ///     兼容 album 字段偶发返回 [] / {} / 单对象 三种形态。
 /// </summary>
 public sealed class AudioMatchAlbumListJsonConverter : JsonConverter<List<AudioMatchAlbum>>
@@ -144,5 +184,43 @@ public sealed class AudioMatchAlbumListJsonConverter : JsonConverter<List<AudioM
     public override void Write(Utf8JsonWriter writer, List<AudioMatchAlbum> value, JsonSerializerOptions options)
     {
         JsonSerializer.Serialize(writer, value, AppJsonContext.Default.ListAudioMatchAlbum);
+    }
+}
+
+/// <summary>
+///     兼容 authors 的数组、单对象以及空字符串 / 空对象 / null，避免缺少作者信息导致整条识曲结果解析失败。
+/// </summary>
+public sealed class AudioMatchAuthorListJsonConverter : JsonConverter<List<AudioMatchAuthor>>
+{
+    public override bool HandleNull => true;
+
+    public override List<AudioMatchAuthor> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        switch (reader.TokenType)
+        {
+            case JsonTokenType.Null:
+                return [];
+            case JsonTokenType.String when reader.GetString() == string.Empty:
+                return [];
+            case JsonTokenType.StartArray:
+                return JsonSerializer.Deserialize(ref reader, AppJsonContext.Default.ListAudioMatchAuthor) ?? [];
+            case JsonTokenType.StartObject:
+            {
+                using var document = JsonDocument.ParseValue(ref reader);
+                var root = document.RootElement;
+                if (!root.EnumerateObject().Any())
+                    return [];
+
+                var author = root.Deserialize(AppJsonContext.Default.AudioMatchAuthor);
+                return author is null ? [] : [author];
+            }
+            default:
+                throw new JsonException($"Unexpected token {reader.TokenType} when parsing audio match author list.");
+        }
+    }
+
+    public override void Write(Utf8JsonWriter writer, List<AudioMatchAuthor> value, JsonSerializerOptions options)
+    {
+        JsonSerializer.Serialize(writer, value, AppJsonContext.Default.ListAudioMatchAuthor);
     }
 }

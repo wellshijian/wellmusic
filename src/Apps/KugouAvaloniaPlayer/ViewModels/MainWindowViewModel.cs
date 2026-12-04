@@ -17,8 +17,8 @@ using KuGou.Net.Protocol.Session;
 using KugouAvaloniaPlayer.Models;
 using KugouAvaloniaPlayer.Services;
 using Microsoft.Extensions.Logging;
-using SukiUI.Dialogs;
-using SukiUI.Toasts;
+using Vela.Avalonia.Controls;
+using Vela.Avalonia.Tokens;
 
 namespace KugouAvaloniaPlayer.ViewModels;
 
@@ -33,6 +33,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private const int MaxCustomBackgroundDecodeWidth = 2560;
 
     private readonly IAppUpdateService _appUpdateService;
+    private readonly IAudioMatchDialogService _audioMatchDialogService;
     private readonly IDesktopLyricWindowService _desktopLyricWindowService;
     private readonly DailyRecommendViewModel _dailyRecommendViewModel;
     private readonly ILogger<MainWindowViewModel> _logger;
@@ -44,7 +45,6 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly INetworkConnectivityService _networkConnectivityService;
     private readonly IUiPreferencesState _uiPreferencesState;
     private readonly IVipEntitlementService _vipEntitlementService;
-    private readonly SearchViewModel _searchViewModel;
     private readonly UserCloudViewModel _userCloudViewModel;
     private readonly KgSessionManager _sessionManager;
     private readonly SettingViewModel _settingViewModel;
@@ -74,16 +74,72 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public partial PlaylistItem? QuickLikePlaylist { get; set; }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCustomBackgroundImage))]
+    [NotifyPropertyChangedFor(nameof(IsCustomBackgroundClear))]
+    [NotifyPropertyChangedFor(nameof(IsCustomBackgroundMist))]
+    [NotifyPropertyChangedFor(nameof(IsCustomBackgroundFrosted))]
+    [NotifyPropertyChangedFor(nameof(NavigationPaneVariant))]
+    [NotifyPropertyChangedFor(nameof(NavigationPaneFrostedBlurRadius))]
+    [NotifyPropertyChangedFor(nameof(CustomBackgroundOverlayOpacity))]
     public partial bool IsMiniPlayerOpaque { get; set; } = true;
+
+    [ObservableProperty]
+    public partial IImage? CustomBackgroundImage { get; set; }
+
+    [ObservableProperty]
+    public partial double CustomBackgroundOpacity { get; set; } = 0.55;
+
+    [ObservableProperty]
+    public partial double CustomBackgroundBlurRadius { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCustomBackgroundClear))]
+    [NotifyPropertyChangedFor(nameof(IsCustomBackgroundMist))]
+    [NotifyPropertyChangedFor(nameof(IsCustomBackgroundFrosted))]
+    [NotifyPropertyChangedFor(nameof(NavigationPaneVariant))]
+    [NotifyPropertyChangedFor(nameof(NavigationPaneFrostedBlurRadius))]
+    [NotifyPropertyChangedFor(nameof(CustomBackgroundOverlayOpacity))]
+    public partial CustomBackgroundSurfaceStyle CustomBackgroundSurfaceStyle { get; set; } = CustomBackgroundSurfaceStyle.Clear;
+
+    [ObservableProperty]
+    public partial VelaSurfaceMaterial BottomPlaybackBarMaterial { get; set; } = VelaSurfaceMaterial.LiquidGlass;
+
+    public bool HasCustomBackgroundImage => !IsMiniPlayerOpaque;
+
+    public bool IsCustomBackgroundClear =>
+        HasCustomBackgroundImage && CustomBackgroundSurfaceStyle == CustomBackgroundSurfaceStyle.Clear;
+
+    public bool IsCustomBackgroundMist =>
+        HasCustomBackgroundImage && CustomBackgroundSurfaceStyle == CustomBackgroundSurfaceStyle.Mist;
+
+    public bool IsCustomBackgroundFrosted =>
+        HasCustomBackgroundImage && CustomBackgroundSurfaceStyle == CustomBackgroundSurfaceStyle.Frosted;
+
+    public VelaNavigationPaneVariant NavigationPaneVariant =>
+        HasCustomBackgroundImage && CustomBackgroundSurfaceStyle != CustomBackgroundSurfaceStyle.Clear
+            ? VelaNavigationPaneVariant.Frosted
+            : VelaNavigationPaneVariant.Floating;
+
+    public double NavigationPaneFrostedBlurRadius => CustomBackgroundSurfaceStyle switch
+    {
+        CustomBackgroundSurfaceStyle.Mist => 8.0,
+        CustomBackgroundSurfaceStyle.Frosted => 16.0,
+        _ => 0.0
+    };
+
+    public double CustomBackgroundOverlayOpacity => CustomBackgroundSurfaceStyle switch
+    {
+        CustomBackgroundSurfaceStyle.Clear => 0.14,
+        CustomBackgroundSurfaceStyle.Mist => 0.10,
+        _ => 0.06
+    };
 
     private bool _isUpdatingActivePageFromNavigation;
     private bool _isUpdatingSelectedMenuPageFromNavigation;
     private bool _isClosingDesktopLyricForShutdown;
     private bool _isDisposed;
 
-    [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(SearchCommand))]
-    public partial string SearchKeyword { get; set; } = "";
+    public string SearchShortcutHint => OperatingSystem.IsMacOS() ? "⌘K" : "Ctrl+K";
 
     [ObservableProperty]
     public partial string? UserAvatar { get; set; }
@@ -92,12 +148,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public partial string UserName { get; set; } = "未登录";
 
     public MainWindowViewModel(
-        ISukiToastManager toastManager,
+        IKugouToastManager toastManager,
         PlayerViewModel player,
-        ISukiDialogManager dialogManager,
+        IKugouDialogManager dialogManager,
         KgSessionManager sessionManager,
         ISongInteractionService songInteractionService,
         IAppUpdateService appUpdateService,
+        IAudioMatchDialogService audioMatchDialogService,
         IDesktopLyricWindowService desktopLyricWindowService,
         ILoginDialogService loginDialogService,
         ILoginInitializationService loginInitializationService,
@@ -123,6 +180,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _sessionManager = sessionManager;
         _dailyRecommendViewModel = dailyRecommendViewModel;
         _appUpdateService = appUpdateService;
+        _audioMatchDialogService = audioMatchDialogService;
         _desktopLyricWindowService = desktopLyricWindowService;
         _loginDialogService = loginDialogService;
         _loginInitializationService = loginInitializationService;
@@ -134,7 +192,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _navigationService = navigationService;
 
         LoginViewModel = loginViewModel;
-        _searchViewModel = searchViewModel;
+        Search = searchViewModel;
         _userCloudViewModel = userCloudViewModel;
         _settingViewModel = settingViewModel;
         PlaylistsViewModel = myPlaylistsViewModel;
@@ -159,6 +217,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         SelectedMenuPage = _dailyRecommendViewModel;
         IsDesktopLyricEnabled = _desktopLyricWindowService.IsOpen;
         ApplyCustomBackgroundImage(_uiPreferencesState.Current.AppBackground);
+        BottomPlaybackBarMaterial = _uiPreferencesState.Current.BottomPlaybackBarMaterial;
         _uiPreferencesState.PropertyChanged += OnUiPreferencesChanged;
 
         PlaylistsViewModel.Items.CollectionChanged += OnPlaylistItemsChanged;
@@ -219,29 +278,36 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private void ApplyCustomBackgroundImage(
         bool useCustomImage,
         string? customImagePath,
-        double customImageOpacity)
+        double customImageOpacity,
+        double customImageBlurRadius,
+        CustomBackgroundSurfaceStyle surfaceStyle)
     {
-        var hasCustomImage = UpdateCustomBackgroundBrush(useCustomImage, customImagePath, Math.Clamp(customImageOpacity, 0.1, 1.0));
-        IsMiniPlayerOpaque = !hasCustomImage;
-    }
+        var clampedOpacity = Math.Clamp(customImageOpacity, 0.1, 1.0);
+        var clampedBlur = Math.Clamp(customImageBlurRadius, 0.0, 30.0);
+        var normalizedStyle = Enum.IsDefined(surfaceStyle) ? surfaceStyle : CustomBackgroundSurfaceStyle.Clear;
+        var bitmap = ResolveCustomBackgroundBitmap(useCustomImage, customImagePath, out var hasCustomImage);
 
-    private static bool UpdateCustomBackgroundBrush(bool useCustomImage, string? path, double opacity)
-    {
-        var brush = CreateCustomBackgroundBrush(useCustomImage, path, opacity, out var hasCustomImage);
+        CustomBackgroundImage = bitmap;
+        CustomBackgroundOpacity = clampedOpacity;
+        CustomBackgroundBlurRadius = clampedBlur;
+        CustomBackgroundSurfaceStyle = normalizedStyle;
+        IsMiniPlayerOpaque = !hasCustomImage;
+
+        var brush = hasCustomImage && bitmap is not null
+            ? (IBrush)new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill, Opacity = clampedOpacity }
+            : Brushes.Transparent;
+
         Dispatcher.UIThread.Post(() =>
         {
             if (Avalonia.Application.Current is not { } app) return;
             app.Resources["KugouCustomBackgroundBrush"] = brush;
             app.Resources["KugouHeroBackgroundImageVisible"] = !hasCustomImage;
         });
-
-        return hasCustomImage;
     }
 
-    private static IBrush CreateCustomBackgroundBrush(
+    private static Bitmap? ResolveCustomBackgroundBitmap(
         bool useCustomImage,
         string? path,
-        double opacity,
         out bool hasCustomImage)
     {
         hasCustomImage = false;
@@ -249,23 +315,19 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         if (!useCustomImage || string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path))
         {
             ReleaseCachedCustomBackgroundBitmap();
-            return Brushes.Transparent;
+            return null;
         }
 
         try
         {
-            var brush = new ImageBrush(GetOrCreateCustomBackgroundBitmap(path))
-            {
-                Stretch = Stretch.UniformToFill,
-                Opacity = opacity
-            };
+            var bitmap = GetOrCreateCustomBackgroundBitmap(path);
             hasCustomImage = true;
-            return brush;
+            return bitmap;
         }
         catch
         {
             ReleaseCachedCustomBackgroundBitmap(path);
-            return Brushes.Transparent;
+            return null;
         }
     }
 
@@ -328,8 +390,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     public PlayerViewModel Player { get; }
     public ISongInteractionService SongInteractions { get; }
     public NowPlayingViewModel NowPlaying { get; }
-    public ISukiToastManager ToastManager { get; }
-    public ISukiDialogManager DialogManager { get; }
+    public SearchViewModel Search { get; }
+    public IKugouToastManager ToastManager { get; }
+    public IKugouDialogManager DialogManager { get; }
 
     public AvaloniaList<PageViewModelBase> Pages { get; } = new();
 
@@ -661,19 +724,16 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         await _dailyRecommendViewModel.LoadContentAsync();
     }
 
-    [RelayCommand(CanExecute = nameof(CanSearch))]
-    private async Task Search()
+    [RelayCommand]
+    private void OpenSearch()
     {
-        if (string.IsNullOrWhiteSpace(SearchKeyword))
-            return;
-
-        _navigationService.NavigateTransient(_searchViewModel);
-        await _searchViewModel.SearchAsync(SearchKeyword);
+        Search.IsOpen = true;
     }
 
-    private bool CanSearch()
+    [RelayCommand]
+    private void OpenAudioMatch()
     {
-        return !string.IsNullOrWhiteSpace(SearchKeyword);
+        _audioMatchDialogService.ShowAudioMatchDialog();
     }
 
     [RelayCommand]
@@ -777,7 +837,10 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private void OnUiPreferencesChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(IUiPreferencesState.Current))
+        {
             ApplyCustomBackgroundImage(_uiPreferencesState.Current.AppBackground);
+            BottomPlaybackBarMaterial = _uiPreferencesState.Current.BottomPlaybackBarMaterial;
+        }
     }
 
     private void ApplyCustomBackgroundImage(AppBackgroundPreferences preferences)
@@ -785,7 +848,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ApplyCustomBackgroundImage(
             preferences.UseCustomImage,
             preferences.CustomImagePath,
-            preferences.CustomImageOpacity);
+            preferences.CustomImageOpacity,
+            preferences.CustomImageBlurRadius,
+            preferences.SurfaceStyle);
     }
 
     public void Dispose()

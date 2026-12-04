@@ -7,21 +7,39 @@ using CommunityToolkit.Mvvm.Input;
 using KugouAvaloniaPlayer.Services;
 using Microsoft.Extensions.Logging;
 using SimpleAudio;
-using SukiUI.Toasts;
 
 namespace KugouAvaloniaPlayer.ViewModels;
 
 public partial class PlayerViewModel
 {
+    private const long WatchdogStallThresholdMs = 6000;
+    private const long WatchdogStoppedThresholdMs = 1500;
+    private const int MaxWatchdogRecoveryAttempts = 2;
+
     private void OnPlaybackTimerTick(object? sender, EventArgs e)
     {
-        if (_player.IsStopped || IsDraggingProgress)
+        if (IsDraggingProgress || HasPendingSeek())
+        {
+            _historyService.ResetListeningPosition();
             return;
+        }
 
+        if (_player.IsStopped)
+        {
+            HandleStoppedWhilePlayingWatchdog();
+            return;
+        }
+
+        _watchdogStoppedSinceTick = 0;
         IsBuffering = _player.IsStalled;
 
         var pos = _player.GetPosition();
-        CurrentPositionSeconds = pos.TotalSeconds;
+        SetCurrentPositionSilently(pos.TotalSeconds);
+        CheckPlaybackStallWatchdog(pos.TotalSeconds);
+        _historyService.Tick(
+            pos.TotalSeconds,
+            PlaybackSpeed,
+            IsPlayingAudio && !_player.IsPaused && !IsBuffering && !IsSwitchingQuality);
 
         // The FFT snapshot is only consumed by the visualizer and by transition
         // telemetry inside the analysis window; skip the BASS FFT otherwise.
@@ -69,11 +87,164 @@ public partial class PlayerViewModel
         TryStartAutoCrossfade(remainingSec);
     }
 
-    partial void OnCurrentPositionSecondsChanged(double value)
+    public void BeginProgressDrag()
     {
-        _systemMediaSessionService.UpdateTimeline(value, TotalDurationSeconds);
+        IsDraggingProgress = true;
+    }
 
-        if (Math.Abs(value - _player.GetPosition().TotalSeconds) < 0.5)
+    public void CancelProgressDrag()
+    {
+        IsDraggingProgress = false;
+    }
+
+    public void CommitProgressDrag(double targetSeconds)
+    {
+        if (!IsDraggingProgress)
+            return;
+
+        IsDraggingProgress = false;
+        var clamped = ClampSeekSeconds(targetSeconds);
+        ResetPlaybackWatchdog();
+        SetCurrentPositionSilently(clamped);
+        RequestSeek(clamped);
+    }
+
+    private void ResetPlaybackWatchdog()
+    {
+        _watchdogLastPositionSeconds = -1;
+        _watchdogStalledSinceTick = 0;
+        _watchdogStoppedSinceTick = 0;
+        _watchdogRecoveryAttempts = 0;
+    }
+
+    private void HandleStoppedWhilePlayingWatchdog()
+    {
+        if (!IsPlayingAudio)
+            return;
+
+        var now = Environment.TickCount64;
+        if (_watchdogStoppedSinceTick == 0)
+        {
+            _watchdogStoppedSinceTick = now;
+            return;
+        }
+
+        if (now - _watchdogStoppedSinceTick < WatchdogStoppedThresholdMs)
+            return;
+
+        _watchdogStoppedSinceTick = now;
+        if (_watchdogRecoveryAttempts < MaxWatchdogRecoveryAttempts)
+        {
+            _watchdogRecoveryAttempts++;
+            TriggerBackgroundPlaybackRecovery("检测到音频意外停止");
+        }
+        else
+        {
+            IsBuffering = false;
+            IsPlayingAudio = false;
+            _playbackTimer.Stop();
+            ResetVisualizerBars();
+        }
+    }
+
+    private void CheckPlaybackStallWatchdog(double positionSeconds)
+    {
+        if (!IsPlayingAudio || _player.IsPaused)
+        {
+            _watchdogStalledSinceTick = 0;
+            _watchdogLastPositionSeconds = positionSeconds;
+            return;
+        }
+
+        if (_watchdogLastPositionSeconds < 0 || Math.Abs(positionSeconds - _watchdogLastPositionSeconds) >= 0.005)
+        {
+            _watchdogLastPositionSeconds = positionSeconds;
+            _watchdogStalledSinceTick = 0;
+            _watchdogRecoveryAttempts = 0;
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        if (_watchdogStalledSinceTick == 0)
+        {
+            _watchdogStalledSinceTick = now;
+            return;
+        }
+
+        if (now - _watchdogStalledSinceTick < WatchdogStallThresholdMs ||
+            _watchdogRecoveryAttempts >= MaxWatchdogRecoveryAttempts)
+        {
+            return;
+        }
+
+        _watchdogStalledSinceTick = now;
+        _watchdogRecoveryAttempts++;
+        TriggerBackgroundPlaybackRecovery("检测到音频播放进度持续停滞");
+    }
+
+    private void TriggerBackgroundPlaybackRecovery(string reason)
+    {
+        if (Volatile.Read(ref _disposeState) != 0 ||
+            Interlocked.CompareExchange(ref _isWatchdogRecovering, 1, 0) != 0)
+        {
+            return;
+        }
+
+        var playVersion = Volatile.Read(ref _playRequestVersion);
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                if (Volatile.Read(ref _disposeState) != 0 ||
+                    playVersion != Volatile.Read(ref _playRequestVersion))
+                {
+                    return;
+                }
+
+                var recovered = _player.TryRecoverPlayback();
+                _logger.LogWarning("{Reason}，尝试恢复音频输出: recovered={Recovered}", reason, recovered);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "后台恢复音频输出失败");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _isWatchdogRecovering, 0);
+            }
+        });
+    }
+
+    private void SetCurrentPositionSilently(double seconds)
+    {
+        _suppressSeekOnPositionChange = true;
+        try
+        {
+            CurrentPositionSeconds = seconds;
+        }
+        finally
+        {
+            _suppressSeekOnPositionChange = false;
+        }
+    }
+
+    private double ClampSeekSeconds(double targetSeconds)
+    {
+        if (double.IsNaN(targetSeconds) || double.IsInfinity(targetSeconds))
+            return 0;
+
+        var maxSeconds = TotalDurationSeconds > 0
+            ? TotalDurationSeconds
+            : Math.Max(0, targetSeconds);
+        return Math.Clamp(targetSeconds, 0, maxSeconds);
+    }
+
+    private void RequestSeek(double targetSeconds)
+    {
+        _systemMediaSessionService.UpdateTimeline(targetSeconds, TotalDurationSeconds);
+        SyncCurrentLyricFromPosition(targetSeconds * 1000);
+
+        if (_player.IsStopped)
             return;
 
         if (_player.IsCrossfading)
@@ -82,19 +253,127 @@ public partial class PlayerViewModel
             ResetTransitionPipeline(false);
         }
 
-        _player.SetPosition(TimeSpan.FromSeconds(value));
-        SyncCurrentLyricFromPosition(value * 1000);
+        ScheduleSeek(TimeSpan.FromSeconds(targetSeconds));
+    }
+
+    private void ScheduleSeek(TimeSpan target)
+    {
+        if (Volatile.Read(ref _disposeState) != 0)
+            return;
+
+        var playVersion = Volatile.Read(ref _playRequestVersion);
+        var shouldStartWorker = false;
+        lock (_seekGate)
+        {
+            _pendingSeekTarget = target;
+            _pendingSeekPlayVersion = playVersion;
+            _seekSequence++;
+            if (!_isSeekWorkerRunning)
+            {
+                _isSeekWorkerRunning = true;
+                shouldStartWorker = true;
+            }
+        }
+
+        if (shouldStartWorker)
+            _ = Task.Run(ProcessPendingSeeksAsync);
+    }
+
+    private void ProcessPendingSeeksAsync()
+    {
+        while (true)
+        {
+            TimeSpan target;
+            int playVersion;
+            long sequence;
+
+            lock (_seekGate)
+            {
+                if (!_pendingSeekTarget.HasValue)
+                {
+                    _isSeekWorkerRunning = false;
+                    return;
+                }
+
+                target = _pendingSeekTarget.Value;
+                playVersion = _pendingSeekPlayVersion;
+                sequence = _seekSequence;
+            }
+
+            if (Volatile.Read(ref _disposeState) != 0 ||
+                playVersion != Volatile.Read(ref _playRequestVersion))
+            {
+                lock (_seekGate)
+                {
+                    if (_seekSequence == sequence)
+                    {
+                        _pendingSeekTarget = null;
+                        _isSeekWorkerRunning = false;
+                        return;
+                    }
+                }
+
+                continue;
+            }
+
+            try
+            {
+                _player.SetPosition(target);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "后台跳转音频进度失败: {Target}", target);
+            }
+
+            lock (_seekGate)
+            {
+                if (_seekSequence == sequence)
+                {
+                    _pendingSeekTarget = null;
+                    _isSeekWorkerRunning = false;
+                    return;
+                }
+            }
+        }
+    }
+
+    private bool HasPendingSeek()
+    {
+        lock (_seekGate)
+        {
+            return _isSeekWorkerRunning || _pendingSeekTarget.HasValue;
+        }
+    }
+
+    private void ClearPendingSeeks()
+    {
+        lock (_seekGate)
+        {
+            _seekSequence++;
+            _pendingSeekTarget = null;
+        }
+    }
+
+    partial void OnCurrentPositionSecondsChanged(double value)
+    {
+        if (IsDraggingProgress)
+            return;
+
+        _systemMediaSessionService.UpdateTimeline(value, TotalDurationSeconds);
+
+        if (_suppressSeekOnPositionChange)
+            return;
+
+        RequestSeek(ClampSeekSeconds(value));
     }
 
     [RelayCommand]
     private void SeekToLyricLine(TimeSpan position)
     {
-        var targetSeconds = position.TotalSeconds;
-        var maxSeconds = TotalDurationSeconds > 0
-            ? TotalDurationSeconds
-            : Math.Max(0, targetSeconds);
-
-        CurrentPositionSeconds = Math.Clamp(targetSeconds, 0, maxSeconds);
+        var targetSeconds = ClampSeekSeconds(position.TotalSeconds);
+        IsDraggingProgress = false;
+        SetCurrentPositionSilently(targetSeconds);
+        RequestSeek(targetSeconds);
     }
 
     partial void OnMusicVolumeChanged(float value)
@@ -391,7 +670,7 @@ public partial class PlayerViewModel
 
             var safePosition = Math.Clamp(resumePosition, 0, Math.Max(TotalDurationSeconds - 0.25, 0));
             _player.SetPosition(TimeSpan.FromSeconds(safePosition));
-            CurrentPositionSeconds = safePosition;
+            SetCurrentPositionSilently(safePosition);
 
             SyncCurrentLyricFromPosition(safePosition * 1000, preserveExistingText: true);
 

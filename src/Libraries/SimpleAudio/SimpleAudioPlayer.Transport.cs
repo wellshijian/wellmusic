@@ -35,6 +35,7 @@ public partial class SimpleAudioPlayer : IDisposable
                     ? sourceDescription
                     : null;
 
+        var pendingAbortable = inputStream as IAbortableStreamSource ?? owner as IAbortableStreamSource;
         var loaded = LoadCore(
             sourceDescription,
             (sourceFlags, deviceSpeakers) =>
@@ -49,7 +50,8 @@ public partial class SimpleAudioPlayer : IDisposable
                     deviceSpeakers,
                     _state.ChannelMode);
             },
-            reloadableSourcePath: reloadablePath);
+            reloadableSourcePath: reloadablePath,
+            pendingAbortable: pendingAbortable);
 
         if (!openerInvoked)
         {
@@ -101,17 +103,20 @@ public partial class SimpleAudioPlayer : IDisposable
         TryReloadCurrentSourceForChannelAdaptation();
     }
 
+    // 打开并挂载音频流：设备初始化与句柄提交在短锁内完成，耗时探测/网络 I/O 在锁外执行，避免阻塞其他播放器实例与主线程 Stop。
     private bool LoadCore(
         string sourceDescription,
         Func<BassFlags, int, OpenedBassStream> openSourceStream,
-        string? reloadableSourcePath = null)
+        string? reloadableSourcePath = null,
+        IAbortableStreamSource? pendingAbortable = null)
     {
         Stop();
         LastErrorDetail = null;
 
         var flags = BassFlags.Default | BassFlags.Float;
         var sourceFlags = flags | BassFlags.Decode;
-        string? openError = null;
+        int deviceSpeakers;
+        int generation;
         lock (BassDeviceGate)
         {
             if (!TryInitializeOutputDevice(_preferredOutputDeviceId, out _))
@@ -124,38 +129,83 @@ public partial class SimpleAudioPlayer : IDisposable
                 }
             }
 
-            var deviceSpeakers = Bass.GetInfo(out var bassInfo) && bassInfo.SpeakerCount > 0
+            deviceSpeakers = Bass.GetInfo(out var bassInfo) && bassInfo.SpeakerCount > 0
                 ? bassInfo.SpeakerCount
                 : 2;
+            generation = Interlocked.Increment(ref _state.LoadGeneration);
+            _state.PendingAbortableSource = pendingAbortable;
+        }
 
+        string? openError = null;
+        var createdStream = 0;
+        var abortedByNewerOperation = false;
+        try
+        {
             using var opened = openSourceStream(sourceFlags, deviceSpeakers);
             openError = opened.Error;
 
-            if (opened.IsSuccess)
+            lock (BassDeviceGate)
             {
-                var tempoStream = BassFx.TempoCreate(opened.Handle, flags | BassFlags.FxFreeSource);
-                if (tempoStream == 0)
+                if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
                 {
-                    openError = $"BASS_FX TempoCreate 失败(ch={opened.OutputChannels}): {Bass.LastError}";
+                    _state.PendingAbortableSource = null;
                 }
-                else
+
+                if (Volatile.Read(ref _state.LoadGeneration) != generation)
                 {
-                    var (sourceStream, owner) = opened.Detach();
-                    Stream = tempoStream;
-                    SourceStream = sourceStream;
-                    StreamSourceOwner = owner;
-                    _state.SourceChannelLayout = opened.SourceLayout;
-                    _state.OutputChannelLayout = opened.TargetLayout;
-                    _state.SourceChannelCount = opened.SourceChannels;
-                    _state.OutputChannelCount = opened.OutputChannels;
-                    _state.SourceChannelLayoutName = opened.SourceLayoutName;
-                    _state.OutputChannelLayoutName = opened.OutputLayoutName;
-                    _state.ReloadableSourcePath = reloadableSourcePath;
+                    abortedByNewerOperation = true;
+                }
+                else if (opened.IsSuccess)
+                {
+                    if (!TryInitializeOutputDevice(_preferredOutputDeviceId, out _))
+                    {
+                        _preferredOutputDeviceId = Bass.DefaultDevice;
+                        TryInitializeOutputDevice(Bass.DefaultDevice, out _);
+                    }
+
+                    var tempoStream = BassFx.TempoCreate(opened.Handle, flags | BassFlags.FxFreeSource);
+                    if (tempoStream == 0)
+                    {
+                        openError = $"BASS_FX TempoCreate 失败(ch={opened.OutputChannels}): {Bass.LastError}";
+                    }
+                    else
+                    {
+                        var (sourceStream, owner) = opened.Detach();
+                        Stream = tempoStream;
+                        SourceStream = sourceStream;
+                        StreamSourceOwner = owner;
+                        _state.SourceChannelLayout = opened.SourceLayout;
+                        _state.OutputChannelLayout = opened.TargetLayout;
+                        _state.SourceChannelCount = opened.SourceChannels;
+                        _state.OutputChannelCount = opened.OutputChannels;
+                        _state.SourceChannelLayoutName = opened.SourceLayoutName;
+                        _state.OutputChannelLayoutName = opened.OutputLayoutName;
+                        _state.ReloadableSourcePath = reloadableSourcePath;
+                        createdStream = tempoStream;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (pendingAbortable != null)
+            {
+                lock (BassDeviceGate)
+                {
+                    if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
+                    {
+                        _state.PendingAbortableSource = null;
+                    }
                 }
             }
         }
 
-        if (Stream == 0)
+        if (abortedByNewerOperation)
+        {
+            return false;
+        }
+
+        if (createdStream == 0)
         {
             var detailSuffix = string.IsNullOrWhiteSpace(openError) ? string.Empty : $", detail={openError}";
             LastErrorDetail =
@@ -164,20 +214,33 @@ public partial class SimpleAudioPlayer : IDisposable
             return false;
         }
 
+        if (Volatile.Read(ref _state.LoadGeneration) != generation || Stream != createdStream)
+        {
+            return false;
+        }
+
         SyncProcedure endSync = EndSync;
         EndSyncProc = endSync;
-        Bass.ChannelSetSync(Stream, SyncFlags.End, 0, endSync, IntPtr.Zero);
+        Bass.ChannelSetSync(createdStream, SyncFlags.End, 0, endSync, IntPtr.Zero);
 
-        PeakEqHandle = 0;
-        StereoDspHandle = 0;
-        ReverbHandle = 0;
-        ChorusHandle = 0;
-        EchoHandle = 0;
-        HighShelfHandle = 0;
-        LowPassHandle = 0;
-        LimiterDspHandle = 0;
-        TransitionGain = 1.0f;
-        TransitionToneDepth = 0f;
+        // 监听输出设备失效（如蓝牙断开、系统休眠唤醒或 CoreAudio/WASAPI 重置），在独立线程自动恢复播放设备。
+        SyncProcedure deviceFailSync = DeviceFailSync;
+        DeviceFailSyncProc = deviceFailSync;
+        Bass.ChannelSetSync(createdStream, SyncFlags.Stop | SyncFlags.Thread, 0, deviceFailSync, IntPtr.Zero);
+
+        lock (_state.EffectsGate)
+        {
+            PeakEqHandle = 0;
+            StereoDspHandle = 0;
+            ReverbHandle = 0;
+            ChorusHandle = 0;
+            EchoHandle = 0;
+            HighShelfHandle = 0;
+            LowPassHandle = 0;
+            LimiterDspHandle = 0;
+            TransitionGain = 1.0f;
+            TransitionToneDepth = 0f;
+        }
 
         ApplyEQ();
         ApplySpatialEffects();
@@ -226,15 +289,77 @@ public partial class SimpleAudioPlayer : IDisposable
         return true;
     }
 
-    public void Play()
+    public bool Play()
     {
-        if (Stream != 0)
+        var stream = Stream;
+        if (stream == 0)
         {
-            if (!Bass.ChannelPlay(Stream))
+            return false;
+        }
+
+        if (Bass.ChannelPlay(stream))
+        {
+            return true;
+        }
+
+        var error = Bass.LastError;
+        if (error is Errors.Start or Errors.Device or Errors.Init or Errors.NotPlaying or Errors.Driver)
+        {
+            if (TryRecoverPlayback(resumePlayback: true))
             {
-                LastErrorDetail = $"BASS ChannelPlay 失败: error={Bass.LastError}";
-                Console.WriteLine($"[Play Error] {Bass.LastError}");
+                return true;
             }
+
+            error = Bass.LastError;
+        }
+
+        LastErrorDetail = $"BASS ChannelPlay 失败: error={error}";
+        Console.WriteLine($"[Play Error] {error}");
+        return false;
+    }
+
+    // 输出设备失效或音频线程短暂停滞时，尝试重启/重新绑定输出设备并恢复播放。
+    public bool TryRecoverPlayback(bool resumePlayback = true)
+    {
+        lock (BassDeviceGate)
+        {
+            var stream = Stream;
+            if (stream == 0)
+            {
+                return false;
+            }
+
+            var currentDevice = Bass.ChannelGetDevice(stream);
+            if (currentDevice > 0)
+            {
+                Bass.CurrentDevice = currentDevice;
+                Bass.Start();
+            }
+
+            if (resumePlayback && Bass.ChannelPlay(stream))
+            {
+                return true;
+            }
+
+            if (!TryInitializeOutputDevice(_preferredOutputDeviceId, out var actualDeviceId))
+            {
+                _preferredOutputDeviceId = Bass.DefaultDevice;
+                if (!TryInitializeOutputDevice(Bass.DefaultDevice, out actualDeviceId))
+                {
+                    return false;
+                }
+            }
+
+            if (Bass.ChannelGetDevice(stream) != actualDeviceId)
+            {
+                Bass.ChannelSetDevice(stream, actualDeviceId);
+            }
+
+            Bass.CurrentDevice = actualDeviceId;
+            Bass.Start();
+            UpdateActualVolume();
+
+            return !resumePlayback || Bass.ChannelPlay(stream);
         }
     }
 
@@ -248,41 +373,62 @@ public partial class SimpleAudioPlayer : IDisposable
 
     public void Stop()
     {
+        int stream;
+        int sourceStream;
         IDisposable? streamSourceOwner;
+        IAbortableStreamSource? pendingAbortable;
         lock (BassDeviceGate)
         {
-            var stream = Stream;
-            var sourceStream = SourceStream;
+            Interlocked.Increment(ref _state.LoadGeneration);
+            pendingAbortable = _state.PendingAbortableSource;
+            _state.PendingAbortableSource = null;
+
+            stream = Stream;
+            sourceStream = SourceStream;
             Stream = 0;
             SourceStream = 0;
             streamSourceOwner = StreamSourceOwner;
             StreamSourceOwner = null;
 
-            // 先唤醒可能阻塞在 Read 回调里的自定义流，避免 Bass.StreamFree 等待解码线程卡住。
-            if (streamSourceOwner is IAbortableStreamSource abortable)
+            _state.SourceChannelLayout = null;
+            _state.OutputChannelLayout = null;
+            _state.SourceChannelCount = 0;
+            _state.OutputChannelCount = 0;
+            _state.SourceChannelLayoutName = string.Empty;
+            _state.OutputChannelLayoutName = string.Empty;
+            _state.ReloadableSourcePath = null;
+            EndSyncProc = null;
+            DeviceFailSyncProc = null;
+            lock (_state.EffectsGate)
             {
-                abortable.Abort();
-            }
-
-            if (stream != 0)
-            {
-                Bass.ChannelStop(stream);
-                if (!Bass.StreamFree(stream) && sourceStream != 0)
-                    Bass.StreamFree(sourceStream);
+                PeakEqHandle = 0;
+                StereoDspHandle = 0;
+                ReverbHandle = 0;
+                ChorusHandle = 0;
+                EchoHandle = 0;
+                HighShelfHandle = 0;
+                LowPassHandle = 0;
+                LimiterDspHandle = 0;
+                TransitionGain = 1.0f;
+                TransitionToneDepth = 0f;
             }
         }
 
-        streamSourceOwner?.Dispose();
+        // 先唤醒可能阻塞在 Read 回调里的自定义流（含正在锁外打开中的流），避免 Bass.StreamFree 或并发 Load 卡住。
+        pendingAbortable?.Abort();
+        if (streamSourceOwner is IAbortableStreamSource abortable)
+        {
+            abortable.Abort();
+        }
 
-        _state.SourceChannelLayout = null;
-        _state.OutputChannelLayout = null;
-        _state.SourceChannelCount = 0;
-        _state.OutputChannelCount = 0;
-        _state.SourceChannelLayoutName = string.Empty;
-        _state.OutputChannelLayoutName = string.Empty;
-        _state.ReloadableSourcePath = null;
-        TransitionGain = 1.0f;
-        TransitionToneDepth = 0f;
+        if (stream != 0)
+        {
+            Bass.ChannelStop(stream);
+            if (!Bass.StreamFree(stream) && sourceStream != 0)
+                Bass.StreamFree(sourceStream);
+        }
+
+        streamSourceOwner?.Dispose();
     }
 
     public static void Free()
@@ -395,27 +541,32 @@ public partial class SimpleAudioPlayer : IDisposable
 
     public void SetPosition(TimeSpan time)
     {
-        if (Stream == 0)
+        var stream = Stream;
+        if (stream == 0)
         {
             return;
         }
 
-        var positionBytes = Bass.ChannelSeconds2Bytes(Stream, time.TotalSeconds);
-        Bass.ChannelSetPosition(Stream, positionBytes);
+        var positionBytes = Bass.ChannelSeconds2Bytes(stream, time.TotalSeconds);
+        if (positionBytes >= 0)
+        {
+            Bass.ChannelSetPosition(stream, positionBytes);
+        }
     }
 
     public void SetPosition(double percentage)
     {
-        if (Stream == 0)
+        var stream = Stream;
+        if (stream == 0)
         {
             return;
         }
 
-        var len = Bass.ChannelGetLength(Stream);
+        var len = Bass.ChannelGetLength(stream);
         if (len > 0)
         {
             var pos = (long)(len * Math.Clamp(percentage, 0.0, 1.0));
-            Bass.ChannelSetPosition(Stream, pos);
+            Bass.ChannelSetPosition(stream, pos);
         }
     }
 
@@ -448,34 +599,72 @@ public partial class SimpleAudioPlayer : IDisposable
 
     private void UpdateActualVolume()
     {
-        if (Stream != 0)
+        lock (_state.EffectsGate)
         {
-            var hasSpatialFx = StereoWidth > 0.001f || ReverbAmount > 0.001f || ChorusMix > 0.001f || EchoMix > 0.001f;
-            var toneHeadroom = TransitionToneDepth > 0.001f ? 0.9f : 1.0f;
-            var headroom = hasSpatialFx || CurrentEq.Any(g => g > 3f) ? 0.8f : 1.0f;
-            var actualVolume = (float)Math.Pow(UserVolume, 2) * VolumeNormalizationGain * headroom * toneHeadroom *
-                               Math.Clamp(TransitionGain, 0f, 1.25f);
-            // The composite gain can exceed 1.0 (normalization x transition x user volume). Digital
-            // amplification past full scale clips at the DAC, and the volume attribute applies after
-            // the output limiter, so clamp it to 1.0 to keep the limiter effective.
-            Bass.ChannelSetAttribute(Stream, ChannelAttribute.Volume, Math.Clamp(actualVolume, 0f, 1f));
+            var stream = Stream;
+            if (stream != 0)
+            {
+                var hasSpatialFx = StereoWidth > 0.001f || ReverbAmount > 0.001f || ChorusMix > 0.001f || EchoMix > 0.001f;
+                var toneHeadroom = TransitionToneDepth > 0.001f ? 0.9f : 1.0f;
+                var headroom = hasSpatialFx || CurrentEq.Any(g => g > 3f) ? 0.8f : 1.0f;
+                var actualVolume = (float)Math.Pow(UserVolume, 2) * VolumeNormalizationGain * headroom * toneHeadroom *
+                                   Math.Clamp(TransitionGain, 0f, 1.25f);
+                // The composite gain can exceed 1.0 (normalization x transition x user volume). Digital
+                // amplification past full scale clips at the DAC, and the volume attribute applies after
+                // the output limiter, so clamp it to 1.0 to keep the limiter effective.
+                Bass.ChannelSetAttribute(stream, ChannelAttribute.Volume, Math.Clamp(actualVolume, 0f, 1f));
+            }
         }
     }
 
     private void ApplyPlaybackSpeed()
     {
-        if (Stream == 0)
+        lock (_state.EffectsGate)
         {
-            return;
-        }
+            var stream = Stream;
+            if (stream == 0)
+            {
+                return;
+            }
 
-        var tempoPercent = (PlaybackSpeed - 1.0f) * 100.0f;
-        Bass.ChannelSetAttribute(Stream, ChannelAttribute.Tempo, tempoPercent);
+            var tempoPercent = (PlaybackSpeed - 1.0f) * 100.0f;
+            Bass.ChannelSetAttribute(stream, ChannelAttribute.Tempo, tempoPercent);
+        }
     }
 
     private void EndSync(int handle, int channel, int data, IntPtr user)
     {
         PlaybackEnded?.Invoke();
+    }
+
+    private void DeviceFailSync(int handle, int channel, int data, IntPtr user)
+    {
+        if (channel == 0 || Interlocked.CompareExchange(ref _state.IsRecoveringDevice, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(150).ConfigureAwait(false);
+                if (Stream != channel)
+                {
+                    return;
+                }
+
+                TryRecoverPlayback(resumePlayback: true);
+            }
+            catch
+            {
+                // Best-effort device recovery.
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _state.IsRecoveringDevice, 0);
+            }
+        });
     }
 
     private static string GetBassPluginName(string baseName)

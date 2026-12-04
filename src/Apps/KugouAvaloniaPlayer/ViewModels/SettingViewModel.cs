@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.Messaging;
@@ -19,8 +20,7 @@ using KugouAvaloniaPlayer.Models;
 using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.Services.GlobalShortcutService;
 using SimpleAudio;
-using SukiUI;
-using SukiUI.Dialogs;
+using Vela.Avalonia.Tokens;
 
 namespace KugouAvaloniaPlayer.ViewModels;
 
@@ -47,10 +47,20 @@ public partial class SettingViewModel : PageViewModelBase
     private const string DefaultTaskbarFontFamily = "Microsoft YaHei UI";
     private const string DefaultTaskbarUnplayedColor = "#FF2E2E2E";
     private const string DefaultTaskbarPlayedColor = "#FF268EEB";
+    private static readonly Color DefaultTranslationLyricColor = Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF);
+    private static readonly Color DefaultTaskbarUnplayedColorValue = Color.Parse(DefaultTaskbarUnplayedColor);
+    private static readonly Color DefaultTaskbarPlayedColorValue = Color.Parse(DefaultTaskbarPlayedColor);
+    private static readonly VelaSurfaceMaterial[] BottomPlaybackBarMaterialOrder =
+    [
+        VelaSurfaceMaterial.LiquidGlass,
+        VelaSurfaceMaterial.GlassCard,
+        VelaSurfaceMaterial.Frosted,
+        VelaSurfaceMaterial.Solid
+    ];
 
     private readonly INavigationService _navigation;
     private readonly LoginClient _authClient;
-    private readonly ISukiDialogManager _dialogManager;
+    private readonly IKugouDialogManager _dialogManager;
     private readonly EqSettingsViewModel _eqSettingsViewModel;
     private readonly IGlobalShortcutService _globalShortcutService;
     private readonly IFolderPickerService _folderPickerService;
@@ -62,17 +72,17 @@ public partial class SettingViewModel : PageViewModelBase
     private readonly ITaskbarLyricsService _taskbarLyricsService;
     private readonly IUiPreferencesState _uiPreferencesState;
     private readonly UserClient _userClient;
+    private readonly CloudListeningSyncService _cloudListeningSyncService;
 
     private bool _isApplyingSettingsSnapshot;
     private int _lastAppliedOutputDeviceId = AppSettings.SystemDefaultAudioOutputDeviceId;
+    private DispatcherTimer? _colorSettingsSaveTimer;
 
     [ObservableProperty] public partial bool AutoCheckUpdate { get; set; }
 
     [ObservableProperty] public partial string SelectedAppFontFamily { get; set; } = AppFontService.SystemDefaultOption;
 
     [ObservableProperty] public partial bool LinuxUseFullWindowDecorations { get; set; }
-
-    [ObservableProperty] public partial bool PreferOpenGlRendering { get; set; }
 
     [ObservableProperty] public partial UiScaleOption SelectedUiScaleOption { get; set; } = UiScale.Options[0];
 
@@ -86,9 +96,19 @@ public partial class SettingViewModel : PageViewModelBase
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CustomBackgroundImageOpacityDisplay))]
-    public partial double CustomBackgroundImageOpacity { get; set; } = 0.35;
+    public partial double CustomBackgroundImageOpacity { get; set; } = 0.55;
 
-    [ObservableProperty] public partial string DesktopLyricColorHexInput { get; set; } = "#FFFFFFFF";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CustomBackgroundImageBlurRadiusDisplay))]
+    public partial double CustomBackgroundImageBlurRadius { get; set; } = 0;
+
+    [ObservableProperty]
+    public partial int CustomBackgroundSurfaceStyleIndex { get; set; } = (int)CustomBackgroundSurfaceStyle.Clear;
+
+    [ObservableProperty]
+    public partial int BottomPlaybackBarMaterialIndex { get; set; }
+
+    [ObservableProperty] public partial Color DesktopLyricColor { get; set; } = Colors.White;
     [ObservableProperty] public partial string DesktopSelectedLyricColorMode { get; set; } = LyricColorModeDefault;
     [ObservableProperty] public partial string DesktopSelectedLyricColorTarget { get; set; } = LyricTargetMain;
     [ObservableProperty] public partial string? DesktopSelectedLyricFontFamily { get; set; }
@@ -122,13 +142,9 @@ public partial class SettingViewModel : PageViewModelBase
 
     [ObservableProperty] public partial int TaskbarLyricsFontSize { get; set; } = 17;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TaskbarUnplayedColorPreviewBrush))]
-    public partial string TaskbarUnplayedColorHexInput { get; set; } = DefaultTaskbarUnplayedColor;
+    [ObservableProperty] public partial Color TaskbarUnplayedColor { get; set; } = DefaultTaskbarUnplayedColorValue;
 
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TaskbarPlayedColorPreviewBrush))]
-    public partial string TaskbarPlayedColorHexInput { get; set; } = DefaultTaskbarPlayedColor;
+    [ObservableProperty] public partial Color TaskbarPlayedColor { get; set; } = DefaultTaskbarPlayedColorValue;
 
     [ObservableProperty] public partial bool EnableGlobalShortcuts { get; set; }
 
@@ -154,7 +170,7 @@ public partial class SettingViewModel : PageViewModelBase
     private bool _isInitializingLyricFontEditor;
     [ObservableProperty] public partial bool IsLoading { get; set; } = true;
 
-    [ObservableProperty] public partial string PlayPageLyricColorHexInput { get; set; } = "#FFFFFFFF";
+    [ObservableProperty] public partial Color PlayPageLyricColor { get; set; } = Colors.White;
 
     [ObservableProperty] public partial double PlayPageLyricFontSize { get; set; } = 26;
 
@@ -199,15 +215,23 @@ public partial class SettingViewModel : PageViewModelBase
 
     [ObservableProperty] public partial string VipStatus { get; set; } = "未开通";
 
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasGradeStatus))]
+    public partial string GradeStatus { get; set; } = "";
+
+    public bool HasGradeStatus => !string.IsNullOrWhiteSpace(GradeStatus);
+
     public SettingViewModel(PlayerViewModel player, UserClient userClient, LoginClient authClient,
-        ISukiDialogManager dialogManager, EqSettingsViewModel eqSettingsViewModel, KgSessionManager sessionManager,
+        IKugouDialogManager dialogManager, EqSettingsViewModel eqSettingsViewModel, KgSessionManager sessionManager,
         IGlobalShortcutService globalShortcutService, IGitHubReleaseService releaseService,
         IFolderPickerService folderPickerService, IUiPreferencesState uiPreferencesState,
         IMainWindowService mainWindowService, IMessenger messenger, ITaskbarLyricsService taskbarLyricsService,
-        IDesktopLyricWindowService desktopLyricWindowService, INavigationService navigation)
+        IDesktopLyricWindowService desktopLyricWindowService, INavigationService navigation,
+        CloudListeningSyncService cloudListeningSyncService)
     {
         _navigation = navigation;
         _userClient = userClient;
+        _cloudListeningSyncService = cloudListeningSyncService;
         _authClient = authClient;
         _dialogManager = dialogManager;
         _eqSettingsViewModel = eqSettingsViewModel;
@@ -234,13 +258,17 @@ public partial class SettingViewModel : PageViewModelBase
             AutoCheckUpdate = SettingsManager.Settings.AutoCheckUpdate;
             SelectedAppFontFamily = AppFontService.FormatGlobalFontSelection(LyricFontFamilyOptions);
             SelectedUiScaleOption = UiScale.FindOption(SettingsManager.Settings.UiScale);
-            PreferOpenGlRendering = SettingsManager.Settings.PreferOpenGlRendering;
 #if KUGOU_LINUX
             LinuxUseFullWindowDecorations = SettingsManager.Settings.LinuxUseFullWindowDecorations;
 #endif
             UseCustomBackgroundImage = SettingsManager.Settings.UseCustomBackgroundImage;
             CustomBackgroundImagePath = SettingsManager.Settings.CustomBackgroundImagePath;
             CustomBackgroundImageOpacity = Math.Clamp(SettingsManager.Settings.CustomBackgroundImageOpacity, 0.1, 1.0);
+            CustomBackgroundImageBlurRadius = Math.Clamp(SettingsManager.Settings.CustomBackgroundImageBlurRadius, 0.0, 30.0);
+            CustomBackgroundSurfaceStyleIndex = Enum.IsDefined(SettingsManager.Settings.CustomBackgroundSurfaceStyle)
+                ? (int)SettingsManager.Settings.CustomBackgroundSurfaceStyle
+                : (int)CustomBackgroundSurfaceStyle.Clear;
+            BottomPlaybackBarMaterialIndex = ToBottomPlaybackBarMaterialIndex(SettingsManager.Settings.BottomPlaybackBarMaterial);
             EnableGlobalShortcuts = SettingsManager.Settings.GlobalShortcuts.EnableGlobalShortcuts;
 
             var preset = SettingsManager.Settings.EQPreset;
@@ -273,10 +301,12 @@ public partial class SettingViewModel : PageViewModelBase
             TaskbarSelectedLyricFontFamily = NormalizeFontName(SettingsManager.Settings.TaskbarLyricsFontFamily)
                                              ?? GetDefaultTaskbarFontFamily();
             TaskbarLyricsFontSize = Math.Clamp(SettingsManager.Settings.TaskbarLyricsFontSize, 12, 24);
-            TaskbarUnplayedColorHexInput = NormalizeColorHex(SettingsManager.Settings.TaskbarLyricsUnplayedColor)
-                                           ?? DefaultTaskbarUnplayedColor;
-            TaskbarPlayedColorHexInput = NormalizeColorHex(SettingsManager.Settings.TaskbarLyricsPlayedColor)
-                                         ?? DefaultTaskbarPlayedColor;
+            TaskbarUnplayedColor = ParseColorOrDefault(
+                SettingsManager.Settings.TaskbarLyricsUnplayedColor,
+                DefaultTaskbarUnplayedColorValue);
+            TaskbarPlayedColor = ParseColorOrDefault(
+                SettingsManager.Settings.TaskbarLyricsPlayedColor,
+                DefaultTaskbarPlayedColorValue);
             LoadDesktopLyricColorEditorFromSettings();
             LoadDesktopLyricFontEditorFromSettings();
             LoadPlayPageLyricColorEditorFromSettings();
@@ -335,22 +365,6 @@ public partial class SettingViewModel : PageViewModelBase
         NowPlayingBackgroundSource.CustomImage
     ];
 
-    public string[] LyricColorPalette { get; } =
-    [
-        "#FFFFFFFF",
-        "#FFCCFFFF",
-        "#FFFFE082",
-        "#FFFFAB91",
-        "#FFA5D6A7",
-        "#FF80DEEA",
-        "#FF90CAF9",
-        "#FFB39DDB",
-        "#FFF48FB1",
-        "#FFFFF59D",
-        "#FFB0BEC5",
-        "#FFFFCDD2"
-    ];
-
     public string[] LyricFontFamilyOptions { get; }
     public string[] AppFontFamilyOptions { get; }
 
@@ -383,21 +397,11 @@ public partial class SettingViewModel : PageViewModelBase
     public bool IsReleaseNotesStatusVisible => IsLoadingReleaseNotes || !HasReleaseNotes;
     public bool IsOutputDeviceStatusVisible => !string.IsNullOrWhiteSpace(OutputDeviceStatus);
 
-    public IBrush DesktopLyricColorPreviewBrush =>
-        new SolidColorBrush(ParseColorOrDefault(DesktopLyricColorHexInput, Colors.Transparent));
-
-    public IBrush PlayPageLyricColorPreviewBrush =>
-        new SolidColorBrush(ParseColorOrDefault(PlayPageLyricColorHexInput, Colors.Transparent));
-
-    public IBrush TaskbarUnplayedColorPreviewBrush =>
-        new SolidColorBrush(ParseColorOrDefault(TaskbarUnplayedColorHexInput, Colors.Transparent));
-
-    public IBrush TaskbarPlayedColorPreviewBrush =>
-        new SolidColorBrush(ParseColorOrDefault(TaskbarPlayedColorHexInput, Colors.Transparent));
-
     public string PlayPageLyricFontSizeDisplay => $"{Math.Round(PlayPageLyricFontSize):0}pt";
     public string NowPlayingBackgroundBlurRadiusDisplay => $"{Math.Round(NowPlayingBackgroundBlurRadius):0}px";
     public string CustomBackgroundImageOpacityDisplay => $"{Math.Round(CustomBackgroundImageOpacity * 100):0}%";
+
+    public string CustomBackgroundImageBlurRadiusDisplay => $"{Math.Round(CustomBackgroundImageBlurRadius):0} px";
 
     public string CustomBackgroundImageStatus =>
         string.IsNullOrWhiteSpace(CustomBackgroundImagePath)
@@ -406,10 +410,11 @@ public partial class SettingViewModel : PageViewModelBase
 
     public bool IsDarkMode
     {
-        get => SukiTheme.GetInstance().ActiveBaseTheme == ThemeVariant.Dark;
+        get => Avalonia.Application.Current?.ActualThemeVariant == ThemeVariant.Dark;
         set
         {
-            SukiTheme.GetInstance().ChangeBaseTheme(value ? ThemeVariant.Dark : ThemeVariant.Light);
+            if (Avalonia.Application.Current is { } app)
+                app.RequestedThemeVariant = value ? ThemeVariant.Dark : ThemeVariant.Light;
             SettingsManager.Settings.AppTheme = value ? AppSettings.ThemeDark : AppSettings.ThemeLight;
             SettingsManager.Save();
             OnPropertyChanged();
@@ -437,6 +442,24 @@ public partial class SettingViewModel : PageViewModelBase
 
             var vipInfo = await _userClient.GetVipInfoAsync();
             if (vipInfo != null) VipStatus = vipInfo.IsVip is 1 ? "VIP会员" : "普通用户";
+
+            var grade = await _cloudListeningSyncService.RefreshGradeInfoAsync();
+            if (grade is { IsSuccess: true })
+            {
+                var totalSeconds = grade.TotalListenSeconds ?? grade.DurationSeconds ?? 0;
+                var duration = totalSeconds > 0 ? ListeningFormat.DurationText(totalSeconds * 1000L) : "";
+                GradeStatus = (grade.Grade, duration) switch
+                {
+                    (> 0 and var level, { Length: > 0 }) => $"Lv.{level} · 云端 {duration}",
+                    (> 0 and var level, _) => $"Lv.{level}",
+                    (_, { Length: > 0 }) => $"云端 {duration}",
+                    _ => ""
+                };
+            }
+            else
+            {
+                GradeStatus = "";
+            }
         }
         catch
         {
@@ -499,105 +522,18 @@ public partial class SettingViewModel : PageViewModelBase
     }
 
     [RelayCommand]
-    private void PickDesktopLyricPaletteColor(string? hex)
-    {
-        if (string.IsNullOrWhiteSpace(hex)) return;
-        DesktopLyricColorHexInput = hex;
-        ApplyDesktopLyricColorHex();
-    }
-
-    [RelayCommand]
-    private void ApplyDesktopLyricColorHex()
-    {
-        var normalized = NormalizeColorHex(DesktopLyricColorHexInput);
-        DesktopColorError = normalized == null ? "请输入有效的十六进制颜色，例如 #FFFFFFFF。" : "";
-        if (normalized == null) return;
-
-        if (!IsDesktopLyricColorCustomMode)
-        {
-            _isInitializingLyricColorEditor = true;
-            DesktopSelectedLyricColorMode = LyricColorModeCustom;
-            _isInitializingLyricColorEditor = false;
-            SetDesktopTargetCustomEnabled(true);
-            OnPropertyChanged(nameof(IsDesktopLyricColorCustomMode));
-        }
-
-        SetDesktopTargetCustomColor(normalized);
-        DesktopLyricColorHexInput = normalized;
-        OnPropertyChanged(nameof(DesktopLyricColorPreviewBrush));
-        SettingsManager.Save();
-        NotifyUiPreferencesChanged();
-    }
-
-    [RelayCommand]
-    private void PickPlayPageLyricPaletteColor(string? hex)
-    {
-        if (string.IsNullOrWhiteSpace(hex)) return;
-        PlayPageLyricColorHexInput = hex;
-        ApplyPlayPageLyricColorHex();
-    }
-
-    [RelayCommand]
-    private void ApplyPlayPageLyricColorHex()
-    {
-        var normalized = NormalizeColorHex(PlayPageLyricColorHexInput);
-        PlayPageColorError = normalized == null ? "请输入有效的十六进制颜色，例如 #FFFFFFFF。" : "";
-        if (normalized == null) return;
-
-        if (!IsPlayPageLyricColorCustomMode)
-        {
-            _isInitializingLyricColorEditor = true;
-            PlayPageSelectedLyricColorMode = LyricColorModeCustom;
-            _isInitializingLyricColorEditor = false;
-            SetPlayPageTargetCustomEnabled(true);
-            OnPropertyChanged(nameof(IsPlayPageLyricColorCustomMode));
-        }
-
-        SetPlayPageTargetCustomColor(normalized);
-        PlayPageLyricColorHexInput = normalized;
-        OnPropertyChanged(nameof(PlayPageLyricColorPreviewBrush));
-        SettingsManager.Save();
-        NotifyUiPreferencesChanged();
-    }
-
-    [RelayCommand]
-    private void ApplyTaskbarUnplayedColorHex()
-    {
-        var normalized = NormalizeColorHex(TaskbarUnplayedColorHexInput);
-        TaskbarUnplayedColorError = normalized == null ? "请输入有效的十六进制颜色，例如 #FFFFFFFF。" : "";
-        if (normalized == null) return;
-
-        TaskbarUnplayedColorHexInput = normalized;
-        SettingsManager.Settings.TaskbarLyricsUnplayedColor = normalized;
-        SettingsManager.Save();
-        _taskbarLyricsService.Refresh();
-    }
-
-    [RelayCommand]
-    private void ApplyTaskbarPlayedColorHex()
-    {
-        var normalized = NormalizeColorHex(TaskbarPlayedColorHexInput);
-        TaskbarPlayedColorError = normalized == null ? "请输入有效的十六进制颜色，例如 #FFFFFFFF。" : "";
-        if (normalized == null) return;
-
-        TaskbarPlayedColorHexInput = normalized;
-        SettingsManager.Settings.TaskbarLyricsPlayedColor = normalized;
-        SettingsManager.Save();
-        _taskbarLyricsService.Refresh();
-    }
-
-    [RelayCommand]
     private void ResetTaskbarLyricsAppearance()
     {
         var fontFamily = GetDefaultTaskbarFontFamily();
+        _colorSettingsSaveTimer?.Stop();
         _isApplyingSettingsSnapshot = true;
         try
         {
             TaskbarSelectedLyricFontFamily = fontFamily;
             TaskbarLyricsFontSize = 17;
             TaskbarLyricsHorizontalOffset = 0;
-            TaskbarUnplayedColorHexInput = DefaultTaskbarUnplayedColor;
-            TaskbarPlayedColorHexInput = DefaultTaskbarPlayedColor;
+            TaskbarUnplayedColor = DefaultTaskbarUnplayedColorValue;
+            TaskbarPlayedColor = DefaultTaskbarPlayedColorValue;
         }
         finally
         {
@@ -647,15 +583,6 @@ public partial class SettingViewModel : PageViewModelBase
         _mainWindowService.ApplyUiScale();
     }
 
-    // 渲染后端在 Avalonia 初始化前确定，这里只持久化，重启后由 GraphicsBackendSelection 读取生效。
-    partial void OnPreferOpenGlRenderingChanged(bool value)
-    {
-        if (_isApplyingSettingsSnapshot) return;
-
-        SettingsManager.Settings.PreferOpenGlRendering = value;
-        SettingsManager.Save();
-    }
-
 #if KUGOU_LINUX
     partial void OnLinuxUseFullWindowDecorationsChanged(bool value)
     {
@@ -689,6 +616,58 @@ public partial class SettingViewModel : PageViewModelBase
 
         SettingsManager.Settings.CustomBackgroundImageOpacity = clamped;
         SaveAndNotifyBackgroundSettings();
+    }
+
+    partial void OnCustomBackgroundImageBlurRadiusChanged(double value)
+    {
+        OnPropertyChanged(nameof(CustomBackgroundImageBlurRadiusDisplay));
+        if (_isApplyingSettingsSnapshot) return;
+
+        var clamped = Math.Clamp(Math.Round(value), 0.0, 30.0);
+        if (Math.Abs(clamped - value) > double.Epsilon)
+        {
+            CustomBackgroundImageBlurRadius = clamped;
+            return;
+        }
+
+        SettingsManager.Settings.CustomBackgroundImageBlurRadius = clamped;
+        SaveAndNotifyBackgroundSettings();
+    }
+
+    partial void OnCustomBackgroundSurfaceStyleIndexChanged(int value)
+    {
+        if (_isApplyingSettingsSnapshot) return;
+
+        var clamped = Math.Clamp(value, 0, 2);
+        if (clamped != value)
+        {
+            CustomBackgroundSurfaceStyleIndex = clamped;
+            return;
+        }
+
+        SettingsManager.Settings.CustomBackgroundSurfaceStyle = (CustomBackgroundSurfaceStyle)clamped;
+        SaveAndNotifyBackgroundSettings();
+    }
+
+    partial void OnBottomPlaybackBarMaterialIndexChanged(int value)
+    {
+        if (_isApplyingSettingsSnapshot) return;
+
+        var clamped = Math.Clamp(value, 0, BottomPlaybackBarMaterialOrder.Length - 1);
+        if (clamped != value)
+        {
+            BottomPlaybackBarMaterialIndex = clamped;
+            return;
+        }
+
+        SettingsManager.Settings.BottomPlaybackBarMaterial = BottomPlaybackBarMaterialOrder[clamped];
+        SaveAndNotifyBackgroundSettings();
+    }
+
+    private static int ToBottomPlaybackBarMaterialIndex(VelaSurfaceMaterial material)
+    {
+        var index = Array.IndexOf(BottomPlaybackBarMaterialOrder, material);
+        return index >= 0 ? index : 0;
     }
 
     partial void OnEnableGlobalShortcutsChanged(bool value)
@@ -973,16 +952,58 @@ public partial class SettingViewModel : PageViewModelBase
         NotifyUiPreferencesChanged();
     }
 
-    partial void OnDesktopLyricColorHexInputChanged(string value)
+    partial void OnDesktopLyricColorChanged(Color value)
     {
-        DesktopColorError = "";
-        OnPropertyChanged(nameof(DesktopLyricColorPreviewBrush));
+        if (_isApplyingSettingsSnapshot || _isInitializingLyricColorEditor) return;
+
+        if (!IsDesktopLyricColorCustomMode)
+        {
+            _isInitializingLyricColorEditor = true;
+            DesktopSelectedLyricColorMode = LyricColorModeCustom;
+            _isInitializingLyricColorEditor = false;
+            SetDesktopTargetCustomEnabled(true);
+            OnPropertyChanged(nameof(IsDesktopLyricColorCustomMode));
+        }
+
+        SetDesktopTargetCustomColor(FormatColorHex(value));
+        NotifyUiPreferencesChanged();
+        ScheduleColorSettingsSave();
     }
 
-    partial void OnPlayPageLyricColorHexInputChanged(string value)
+    partial void OnPlayPageLyricColorChanged(Color value)
     {
-        PlayPageColorError = "";
-        OnPropertyChanged(nameof(PlayPageLyricColorPreviewBrush));
+        if (_isApplyingSettingsSnapshot || _isInitializingLyricColorEditor) return;
+
+        if (!IsPlayPageLyricColorCustomMode)
+        {
+            _isInitializingLyricColorEditor = true;
+            PlayPageSelectedLyricColorMode = LyricColorModeCustom;
+            _isInitializingLyricColorEditor = false;
+            SetPlayPageTargetCustomEnabled(true);
+            OnPropertyChanged(nameof(IsPlayPageLyricColorCustomMode));
+        }
+
+        SetPlayPageTargetCustomColor(FormatColorHex(value));
+        NotifyUiPreferencesChanged();
+        ScheduleColorSettingsSave();
+    }
+
+    partial void OnTaskbarUnplayedColorChanged(Color value)
+    {
+        if (_isApplyingSettingsSnapshot) return;
+
+        SettingsManager.Settings.TaskbarLyricsUnplayedColor = FormatColorHex(value);
+        _taskbarLyricsService.Refresh();
+        ScheduleColorSettingsSave();
+    }
+
+    partial void OnTaskbarPlayedColorChanged(Color value)
+    {
+        if (_isApplyingSettingsSnapshot) return;
+
+        SettingsManager.Settings.TaskbarLyricsPlayedColor = FormatColorHex(value);
+        _taskbarLyricsService.Refresh();
+        ScheduleColorSettingsSave();
     }
 
     partial void OnDesktopSelectedLyricFontModeChanged(string value)
@@ -1198,10 +1219,14 @@ public partial class SettingViewModel : PageViewModelBase
             AutoCheckUpdate = SettingsManager.Settings.AutoCheckUpdate;
             SelectedAppFontFamily = AppFontService.FormatGlobalFontSelection(LyricFontFamilyOptions);
             SelectedUiScaleOption = UiScale.FindOption(SettingsManager.Settings.UiScale);
-            PreferOpenGlRendering = SettingsManager.Settings.PreferOpenGlRendering;
             UseCustomBackgroundImage = SettingsManager.Settings.UseCustomBackgroundImage;
             CustomBackgroundImagePath = SettingsManager.Settings.CustomBackgroundImagePath;
             CustomBackgroundImageOpacity = Math.Clamp(SettingsManager.Settings.CustomBackgroundImageOpacity, 0.1, 1.0);
+            CustomBackgroundImageBlurRadius = Math.Clamp(SettingsManager.Settings.CustomBackgroundImageBlurRadius, 0.0, 30.0);
+            CustomBackgroundSurfaceStyleIndex = Enum.IsDefined(SettingsManager.Settings.CustomBackgroundSurfaceStyle)
+                ? (int)SettingsManager.Settings.CustomBackgroundSurfaceStyle
+                : (int)CustomBackgroundSurfaceStyle.Clear;
+            BottomPlaybackBarMaterialIndex = ToBottomPlaybackBarMaterialIndex(SettingsManager.Settings.BottomPlaybackBarMaterial);
             EnableGlobalShortcuts = SettingsManager.Settings.GlobalShortcuts.EnableGlobalShortcuts;
             SelectedEQPreset = Array.Exists(EQPresetOptions, x => x == SettingsManager.Settings.EQPreset)
                 ? SettingsManager.Settings.EQPreset
@@ -1226,12 +1251,16 @@ public partial class SettingViewModel : PageViewModelBase
             TaskbarSelectedLyricAlignment = SettingsManager.Settings.TaskbarLyricsAlignment == LyricAlignmentOption.Right ? LyricAlignmentRight : LyricAlignmentLeft;
             TaskbarSelectedLyricFontFamily = NormalizeFontName(SettingsManager.Settings.TaskbarLyricsFontFamily) ?? GetDefaultTaskbarFontFamily();
             TaskbarLyricsFontSize = SettingsManager.Settings.TaskbarLyricsFontSize;
-            TaskbarUnplayedColorHexInput = SettingsManager.Settings.TaskbarLyricsUnplayedColor;
-            TaskbarPlayedColorHexInput = SettingsManager.Settings.TaskbarLyricsPlayedColor;
+            _colorSettingsSaveTimer?.Stop();
+            TaskbarUnplayedColor = ParseColorOrDefault(
+                SettingsManager.Settings.TaskbarLyricsUnplayedColor,
+                DefaultTaskbarUnplayedColorValue);
+            TaskbarPlayedColor = ParseColorOrDefault(
+                SettingsManager.Settings.TaskbarLyricsPlayedColor,
+                DefaultTaskbarPlayedColorValue);
 #if KUGOU_LINUX
             LinuxUseFullWindowDecorations = SettingsManager.Settings.LinuxUseFullWindowDecorations;
 #endif
-            DesktopColorError = PlayPageColorError = TaskbarUnplayedColorError = TaskbarPlayedColorError = "";
 
             LoadDesktopLyricColorEditorFromSettings();
             LoadDesktopLyricFontEditorFromSettings();
@@ -1333,49 +1362,65 @@ public partial class SettingViewModel : PageViewModelBase
     private void LoadDesktopLyricColorEditorFromSettings()
     {
         _isInitializingLyricColorEditor = true;
-
-        if (IsEditingDesktopMainLyricColor())
+        try
         {
-            DesktopSelectedLyricColorMode = SettingsManager.Settings.DesktopLyricUseCustomMainColor
-                ? LyricColorModeCustom
-                : LyricColorModeDefault;
-            DesktopLyricColorHexInput = SettingsManager.Settings.DesktopLyricCustomMainColor;
+            if (IsEditingDesktopMainLyricColor())
+            {
+                DesktopSelectedLyricColorMode = SettingsManager.Settings.DesktopLyricUseCustomMainColor
+                    ? LyricColorModeCustom
+                    : LyricColorModeDefault;
+                DesktopLyricColor = ParseColorOrDefault(
+                    SettingsManager.Settings.DesktopLyricCustomMainColor,
+                    Colors.White);
+            }
+            else
+            {
+                DesktopSelectedLyricColorMode = SettingsManager.Settings.DesktopLyricUseCustomTranslationColor
+                    ? LyricColorModeCustom
+                    : LyricColorModeDefault;
+                DesktopLyricColor = ParseColorOrDefault(
+                    SettingsManager.Settings.DesktopLyricCustomTranslationColor,
+                    DefaultTranslationLyricColor);
+            }
         }
-        else
+        finally
         {
-            DesktopSelectedLyricColorMode = SettingsManager.Settings.DesktopLyricUseCustomTranslationColor
-                ? LyricColorModeCustom
-                : LyricColorModeDefault;
-            DesktopLyricColorHexInput = SettingsManager.Settings.DesktopLyricCustomTranslationColor;
+            _isInitializingLyricColorEditor = false;
         }
 
-        _isInitializingLyricColorEditor = false;
         OnPropertyChanged(nameof(IsDesktopLyricColorCustomMode));
-        OnPropertyChanged(nameof(DesktopLyricColorPreviewBrush));
     }
 
     private void LoadPlayPageLyricColorEditorFromSettings()
     {
         _isInitializingLyricColorEditor = true;
-
-        if (IsEditingPlayPageMainLyricColor())
+        try
         {
-            PlayPageSelectedLyricColorMode = SettingsManager.Settings.PlayPageLyricUseCustomMainColor
-                ? LyricColorModeCustom
-                : LyricColorModeDefault;
-            PlayPageLyricColorHexInput = SettingsManager.Settings.PlayPageLyricCustomMainColor;
+            if (IsEditingPlayPageMainLyricColor())
+            {
+                PlayPageSelectedLyricColorMode = SettingsManager.Settings.PlayPageLyricUseCustomMainColor
+                    ? LyricColorModeCustom
+                    : LyricColorModeDefault;
+                PlayPageLyricColor = ParseColorOrDefault(
+                    SettingsManager.Settings.PlayPageLyricCustomMainColor,
+                    Colors.White);
+            }
+            else
+            {
+                PlayPageSelectedLyricColorMode = SettingsManager.Settings.PlayPageLyricUseCustomTranslationColor
+                    ? LyricColorModeCustom
+                    : LyricColorModeDefault;
+                PlayPageLyricColor = ParseColorOrDefault(
+                    SettingsManager.Settings.PlayPageLyricCustomTranslationColor,
+                    DefaultTranslationLyricColor);
+            }
         }
-        else
+        finally
         {
-            PlayPageSelectedLyricColorMode = SettingsManager.Settings.PlayPageLyricUseCustomTranslationColor
-                ? LyricColorModeCustom
-                : LyricColorModeDefault;
-            PlayPageLyricColorHexInput = SettingsManager.Settings.PlayPageLyricCustomTranslationColor;
+            _isInitializingLyricColorEditor = false;
         }
 
-        _isInitializingLyricColorEditor = false;
         OnPropertyChanged(nameof(IsPlayPageLyricColorCustomMode));
-        OnPropertyChanged(nameof(PlayPageLyricColorPreviewBrush));
     }
 
     private void LoadDesktopLyricFontEditorFromSettings()
@@ -1452,10 +1497,34 @@ public partial class SettingViewModel : PageViewModelBase
             SettingsManager.Settings.PlayPageLyricCustomTranslationColor = normalizedHex;
     }
 
-    private static string? NormalizeColorHex(string? colorText)
+    private static string FormatColorHex(Color color)
     {
-        if (string.IsNullOrWhiteSpace(colorText)) return null;
-        return Color.TryParse(colorText.Trim(), out var parsed) ? parsed.ToString() : null;
+        return $"#{color.A:X2}{color.R:X2}{color.G:X2}{color.B:X2}";
+    }
+
+    private void ScheduleColorSettingsSave()
+    {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            SettingsManager.Save();
+            return;
+        }
+
+        if (_colorSettingsSaveTimer == null)
+        {
+            _colorSettingsSaveTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(180)
+            };
+            _colorSettingsSaveTimer.Tick += (_, _) =>
+            {
+                _colorSettingsSaveTimer.Stop();
+                SettingsManager.Save();
+            };
+        }
+
+        _colorSettingsSaveTimer.Stop();
+        _colorSettingsSaveTimer.Start();
     }
 
     private string? NormalizeFontName(string? fontName)

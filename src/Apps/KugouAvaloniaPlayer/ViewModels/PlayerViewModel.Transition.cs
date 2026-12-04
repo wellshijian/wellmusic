@@ -310,6 +310,8 @@ public partial class PlayerViewModel
         _activeTransitionProfile = _pendingTransitionProfile;
         AdvancePersonalFmSessionForAutoTransition(_preparedNextSong);
 
+        // 自动过渡视为上一首完整播完；重叠部分从这里开始归到新歌。
+        _historyService.OnTrackCompleted();
         var oldSong = CurrentPlayingSong;
         if (oldSong != null)
             oldSong.IsPlaying = false;
@@ -318,11 +320,13 @@ public partial class PlayerViewModel
         CurrentPlayingSong.IsPlaying = true;
         IsLiked = _favoriteService.IsLiked(CurrentPlayingSong.Hash);
         ClearLyricsForPendingSongSwitch();
-        CurrentPositionSeconds = 0;
+        ClearPendingSeeks();
+        IsDraggingProgress = false;
+        SetCurrentPositionSilently(0);
         TotalDurationSeconds = CurrentPlayingSong.DurationSeconds > 0
             ? CurrentPlayingSong.DurationSeconds
             : _player.GetDuration().TotalSeconds;
-        _ = _historyService.RecordPlayedAsync(CurrentPlayingSong);
+        _historyService.OnTrackStarted(CurrentPlayingSong);
         BeginDelayedVisualSwitch(CurrentPlayingSong, _preparedNextIsLocal);
         ResetTailTelemetry();
         _pendingTransitionProfile = null;

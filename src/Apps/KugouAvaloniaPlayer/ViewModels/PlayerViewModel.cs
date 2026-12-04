@@ -16,7 +16,6 @@ using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.Services.SystemMediaSession;
 using Microsoft.Extensions.Logging;
 using SimpleAudio;
-using SukiUI.Toasts;
 
 namespace KugouAvaloniaPlayer.ViewModels;
 
@@ -52,7 +51,7 @@ public partial class PlayerViewModel : ViewModelBase, IPlaybackCommands, IDispos
 
     private readonly PlaybackQueueManager _queueManager;
     private readonly List<PlaybackTelemetryPoint> _tailTelemetry = [];
-    private readonly ISukiToastManager _toastManager;
+    private readonly IKugouToastManager _toastManager;
     private readonly ITransitionAnalysisService _transitionAnalysisService;
     private TransitionProfile? _activeTransitionProfile;
     private string? _analysisFailureSongKey;
@@ -84,6 +83,17 @@ public partial class PlayerViewModel : ViewModelBase, IPlaybackCommands, IDispos
     public partial double CurrentPositionSeconds { get; set; }
 
     private int _disposeState;
+    private readonly object _seekGate = new();
+    private TimeSpan? _pendingSeekTarget;
+    private int _pendingSeekPlayVersion;
+    private long _seekSequence;
+    private bool _isSeekWorkerRunning;
+    private bool _suppressSeekOnPositionChange;
+    private double _watchdogLastPositionSeconds = -1;
+    private long _watchdogStalledSinceTick;
+    private long _watchdogStoppedSinceTick;
+    private int _watchdogRecoveryAttempts;
+    private int _isWatchdogRecovering;
     private bool _isAnalyzingTransition;
     [ObservableProperty]
     public partial bool IsBuffering { get; set; }
@@ -168,7 +178,7 @@ public partial class PlayerViewModel : ViewModelBase, IPlaybackCommands, IDispos
     private bool _isSyncingPlaybackSpeedSelection;
 
     public PlayerViewModel(
-        ISukiToastManager toastManager, ILogger<PlayerViewModel> logger,
+        IKugouToastManager toastManager, ILogger<PlayerViewModel> logger,
         PlaybackQueueManager queueManager, LyricsService lyricsService, FavoritePlaylistService favoriteService,
         PlaybackHistoryService historyService,
         PersonalFmService personalFmService, PlaybackQueueCacheService queueCacheService,
@@ -257,6 +267,7 @@ public partial class PlayerViewModel : ViewModelBase, IPlaybackCommands, IDispos
         CancelAndDisposeDelayedVisualSwitchCancellation();
         CancelAndDisposeTransitionCancellation();
         CancelAndDisposeQueueCacheSaveCancellation();
+        ClearPendingSeeks();
         ClearPersonalFmSession();
         _playSongLock.Dispose();
         _playbackTimer.Stop();
@@ -357,12 +368,22 @@ public partial class PlayerViewModel : ViewModelBase, IPlaybackCommands, IDispos
 
                 _consecutiveFailures = 0;
                 _player.SetVolume(MusicVolume);
-                _player.Play();
+                if (!_player.Play())
+                {
+                    HandlePlayError(
+                        song,
+                        requestVersion,
+                        "音频流启动播放失败",
+                        _player.LastErrorDetail ?? "播放器启动输出失败");
+                    return;
+                }
+
+                ResetPlaybackWatchdog();
                 IsPlayingAudio = true;
                 TotalDurationSeconds =
                     song.DurationSeconds > 0 ? song.DurationSeconds : _player.GetDuration().TotalSeconds;
                 _playbackTimer.Start();
-                _ = _historyService.RecordPlayedAsync(song);
+                _historyService.OnTrackStarted(song);
 
                 if (!hasCachedGain && !_player.IsActiveLiveStream)
                 {
@@ -374,10 +395,8 @@ public partial class PlayerViewModel : ViewModelBase, IPlaybackCommands, IDispos
                         currentLoadCts.Token);
                 }
 
-                if (!_player.IsActiveLiveStream)
-                {
-                    _ = EnsurePreparedNextTrackAsync(requestVersion, currentLoadCts.Token);
-                }
+                // 下一首预加载由 OnPlaybackTimerTick 在剩余时间进入 PreloadWindowSec（18s）时按需触发，
+                // 避免歌曲刚开播就过早申请并闲置下一首远程流导致签名过期或连接断流。
             }
             else
             {

@@ -15,8 +15,7 @@ using KugouAvaloniaPlayer.ViewModels;
 using Microsoft.Extensions.Logging;
 using Pure.DI;
 using SimpleAudio;
-using SukiUI.Dialogs;
-using SukiUI.Toasts;
+using SimpleAudio.Capture;
 using static Pure.DI.Lifetime;
 using GlobalShortcutServiceImpl = KugouAvaloniaPlayer.Services.GlobalShortcutService.GlobalShortcutService;
 using SystemMediaSessionServiceImpl = KugouAvaloniaPlayer.Services.SystemMediaSession.SystemMediaSessionService;
@@ -48,8 +47,8 @@ public sealed partial class AvaloniaAppServiceProvider
             CreateHttpClient(cookieContainer, signatureHandler))
         .Bind<IKgTransport>().As(Singleton).To<KgHttpTransport>()
 
-        .Bind<ISukiToastManager>().As(Singleton).To<SukiToastManager>()
-        .Bind<ISukiDialogManager>().As(Singleton).To<SukiDialogManager>()
+        .Bind<IKugouToastManager>().As(Singleton).To<KugouToastManager>()
+        .Bind<IKugouDialogManager>().As(Singleton).To<KugouDialogManager>()
         .Bind<IHttpClientFactory>().As(Singleton).To<SimpleHttpClientFactory>()
         .Bind<ICreatePlaylistDialogService>().As(Singleton).To<CreatePlaylistDialogService>()
         .Bind<IExternalPlaylistParser>().As(Singleton).To<ExternalPlaylistParser>()
@@ -78,10 +77,13 @@ public sealed partial class AvaloniaAppServiceProvider
         .Bind<ITrackPlaylistSearchDialogService>().As(Singleton).To<TrackPlaylistSearchDialogService>()
         .Bind<ILocalSingerMatchService>().As(Singleton).To<LocalSingerMatchService>()
         .Bind<ILocalLyricMatchService>().As(Singleton).To<LocalLyricMatchService>()
+        .Bind<SystemAudioCapture>().As(Singleton).To<SystemAudioCapture>()
+        .Bind<IAudioMatchDialogService>().As(Singleton).To<AudioMatchDialogService>()
         .Bind<IGitHubReleaseService>().As(Singleton).To<GitHubReleaseService>()
         .Bind<IAppUpdateService>().As(Singleton).To<AppUpdateService>()
         .Bind<ISingerViewModelFactory>().To<SingerViewModelFactory>()
         .Bind<IDiscoverTagViewModelFactory>().To<DiscoverTagViewModelFactory>()
+        .Bind<IOnlineCollectionDetailViewModelFactory>().To<OnlineCollectionDetailViewModelFactory>()
         .Bind<IDesktopLyricViewModelFactory>().As(Singleton).To<DesktopLyricViewModelFactory>()
         .Bind<UserCreatedPlaylistCacheService>().As(Singleton).To<UserCreatedPlaylistCacheService>()
 
@@ -89,6 +91,7 @@ public sealed partial class AvaloniaAppServiceProvider
         .Bind<PlaybackQueueCacheService>().As(Singleton).To<PlaybackQueueCacheService>()
         .Bind<LyricsService>().As(Singleton).To<LyricsService>()
         .Bind<FavoritePlaylistService>().As(Singleton).To<FavoritePlaylistService>()
+        .Bind<CloudListeningSyncService>().As(Singleton).To<CloudListeningSyncService>()
         .Bind<PlaybackHistoryService>().As(Singleton).To<PlaybackHistoryService>()
         .Bind<PersonalFmService>().As(Singleton).To<PersonalFmService>()
         .Bind<PlaybackAudioEffectsService>().As(Singleton).To<PlaybackAudioEffectsService>()
