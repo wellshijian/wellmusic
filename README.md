@@ -49,7 +49,7 @@ dotnet build wellmusic.slnx -c Release
 
 ## 更新日志
 
-### v5.0.1
+### v5.0.3
 
 - 完成 WELL MUSIC 品牌视觉、图标与独立数据目录定制
 - 新增应用内多节点国内高速镜像更新模块（6 秒自动故障转移 + 官方 SHA-256 校验）

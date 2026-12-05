@@ -67,9 +67,27 @@ public partial class MainWindow : KugouWindow
     {
         base.OnKeyDown(e);
 
-        // Let focused controls handle Escape first.
-        if (e.Handled || e.Key != Key.Escape || e.KeyModifiers != KeyModifiers.None ||
+        // Let focused controls handle shortcuts first.
+        if (e.Handled || e.KeyModifiers != KeyModifiers.None ||
             DataContext is not MainWindowViewModel vm)
+            return;
+
+        if (e.Key == Key.I)
+        {
+            if (!_isDialogOpen &&
+                !SearchPalette.IsPaletteOpen &&
+                vm.NowPlaying.IsOpen &&
+                !IsTextInputFocused() &&
+                vm.NowPlaying.ToggleImmersiveModeCommand.CanExecute(null))
+            {
+                vm.NowPlaying.ToggleImmersiveModeCommand.Execute(null);
+                e.Handled = true;
+            }
+
+            return;
+        }
+
+        if (e.Key != Key.Escape)
             return;
 
         if (_isDialogOpen)
@@ -121,6 +139,11 @@ public partial class MainWindow : KugouWindow
                 return;
             }
         }
+    }
+
+    private bool IsTextInputFocused()
+    {
+        return FocusManager?.GetFocusedElement() is TextBox;
     }
 
     private void ApplyLinuxSystemWindowDecorationsFallback()
@@ -213,6 +236,9 @@ public partial class MainWindow : KugouWindow
         _taskbarToolbar = null;
 #endif
 
+        _newPlaylistMenu?.Close();
+        _newPlaylistMenu = null;
+
         base.OnClosed(e);
     }
 
@@ -265,28 +291,29 @@ public partial class MainWindow : KugouWindow
         if (sender is not Control button || DataContext is not MainWindowViewModel vm)
             return;
 
-        _newPlaylistMenu ??= new VelaContextMenu
+        _newPlaylistMenu?.Close();
+        var menu = new VelaContextMenu
         {
             Placement = PlacementMode.TopEdgeAlignedLeft,
             VerticalOffset = -6,
             MenuMinWidth = 212
         };
+        _newPlaylistMenu = menu;
 
-        _newPlaylistMenu.Items.Clear();
-        _newPlaylistMenu.Items.Add(new VelaMenuItem
+        menu.Items.Add(new VelaMenuItem
         {
             Header = "新建歌单...",
             Icon = KugouIcons.PlaylistAdd,
             Command = vm.PlaylistsViewModel.ShowCreatePlaylistDialogCommand
         });
-        _newPlaylistMenu.Items.Add(new VelaMenuItem
+        menu.Items.Add(new VelaMenuItem
         {
             Header = "导入其他平台歌单链接...",
             Icon = KugouIcons.Link,
             Command = vm.PlaylistsViewModel.ImportExternalPlaylistCommand
         });
 
-        _newPlaylistMenu.ShowAt(button, showAtPointer: false);
+        menu.ShowAt(button, showAtPointer: false);
     }
 
     private void PopulateNavigationItems(MainWindowViewModel vm)
