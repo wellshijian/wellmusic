@@ -1,4 +1,5 @@
 <UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:assist="using:Vela.Avalonia.Primitives"
              xmlns:vela="using:Vela.Avalonia.Controls"
              xmlns:kc="clr-namespace:KugouAvaloniaPlayer.Controls"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -201,6 +202,44 @@
                          Button.fm-inline-icon /template/ Border#PART_StateLayer">
             <Setter Property="IsVisible" Value="False" />
         </Style>
+        <Style Selector="vela|VelaSegmentedControl.DailySourceSegment">
+            <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusPill}" />
+            <Setter Property="Background" Value="#2C000000" />
+            <Setter Property="BorderBrush" Value="#3CFFFFFF" />
+        </Style>
+        <Style Selector="vela|VelaSegmentedControl.DailySourceSegment /template/ Border#PART_Indicator[IsVisible=True]">
+            <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusPill}" />
+            <Setter Property="Background" Value="#ECFFFFFF" />
+            <Setter Property="BorderBrush" Value="#FFFFFFFF" />
+        </Style>
+        <Style Selector="vela|VelaSegmentedControl.DailySourceSegment vela|VelaSegmentedItem">
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Padding" Value="12,0" />
+            <Setter Property="FontSize" Value="{StaticResource VelaTextXs}" />
+            <Setter Property="Foreground" Value="#E6FFFFFF" />
+            <Setter Property="CornerRadius" Value="{StaticResource VelaRadiusPill}" />
+        </Style>
+        <Style Selector="vela|VelaSegmentedControl.DailySourceSegment vela|VelaSegmentedItem:pointerover">
+            <Setter Property="Foreground" Value="White" />
+        </Style>
+        <Style Selector="vela|VelaSegmentedControl.DailySourceSegment vela|VelaSegmentedItem:selected">
+            <Setter Property="Foreground" Value="#FF141414" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg vela|VelaSegmentedControl.DailySourceSegment">
+            <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg vela|VelaSegmentedControl.DailySourceSegment /template/ Border#PART_Indicator[IsVisible=True]">
+            <Setter Property="Background" Value="{DynamicResource KugouAmbientControlSelectedBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource VelaGlassCardOuterHairlineBrush}" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg vela|VelaSegmentedControl.DailySourceSegment vela|VelaSegmentedItem">
+            <Setter Property="Foreground" Value="{DynamicResource VelaTextSecondaryBrush}" />
+        </Style>
+        <Style Selector="Border#WindowHost.custom-bg vela|VelaSegmentedControl.DailySourceSegment vela|VelaSegmentedItem:selected">
+            <Setter Property="Foreground" Value="{DynamicResource VelaForegroundBrush}" />
+        </Style>
     </UserControl.Styles>
 
     <Grid Margin="15">
@@ -249,7 +288,7 @@
                       Margin="30,20,28,18">
                     <StackPanel Grid.Column="0"
                                 VerticalAlignment="Center"
-                                Spacing="10">
+                                Spacing="7">
                         <Border Classes="daily-badge"
                                 HorizontalAlignment="Left">
                             <TextBlock Text="DAILY RECOMMENDATION"
@@ -268,6 +307,33 @@
                                    FontSize="{StaticResource VelaTextSm}"
                                    TextTrimming="CharacterEllipsis"
                                    MaxWidth="520" />
+                        <StackPanel Orientation="Horizontal"
+                                    Spacing="8"
+                                    Margin="0,2,0,0"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding IsCustomDailySourceEnabled}">
+                            <vela:VelaSegmentedControl Classes="DailySourceSegment"
+                                                       SelectedIndex="{Binding SelectedDailySourceIndex, Mode=TwoWay}"
+                                                       VerticalAlignment="Center">
+                                <vela:VelaSegmentedItem Content="全部聚合" />
+                                <vela:VelaSegmentedItem Content="YTMusic" />
+                                <vela:VelaSegmentedItem Content="网易云" />
+                                <vela:VelaSegmentedItem Content="QQ 音乐" />
+                                <vela:VelaSegmentedItem Content="酷狗原生" />
+                            </vela:VelaSegmentedControl>
+                            <Button Classes="fm-inline-icon"
+                                    Width="34"
+                                    Height="34"
+                                    VerticalAlignment="Center"
+                                    ToolTip.Tip="刷新每日推荐"
+                                    IsEnabled="{Binding !IsDailyRecommendationsLoading}"
+                                    Command="{Binding RefreshDailyRecommendationsCommand}">
+                                <PathIcon Data="{x:Static kc:KugouIcons.Refresh}"
+                                          Foreground="{Binding $parent[Button].Foreground}"
+                                          Width="14"
+                                          Height="14" />
+                            </Button>
+                        </StackPanel>
                     </StackPanel>
 
                     <vela:VelaLiquidGlass Grid.Column="1"
@@ -368,7 +434,7 @@
                                             HorizontalAlignment="Center"
                                             VerticalAlignment="Center"
                                             Background="#20FFFFFF">
-                                        <Image asyncImageLoader:ImageLoader.Source="{Binding CurrentFmPreviewSong.Cover, FallbackValue=avares://wellmusic/Assets/Default.webp, TargetNullValue=avares://wellmusic/Assets/Default.webp}"
+                                        <Image asyncImageLoader:ImageLoader.Source="{Binding CurrentFmPreviewSong?.Cover, FallbackValue=avares://wellmusic/Assets/Default.webp, TargetNullValue=avares://wellmusic/Assets/Default.webp}"
                                                              Stretch="UniformToFill" />
                                     </Border>
                                     <Button Classes="fm-play-fab"
@@ -427,21 +493,21 @@
                             Padding="14,10,14,0"
                             CornerRadius="{StaticResource KaRadiusCard}">
                 <Grid>
-                    <vela:VelaListBox Classes="SongList"
-                                      Variant="Plain"
-                                      ShowSelectionIndicator="False"
-                                      ShowDividers="False"
-                                      ItemsSource="{Binding Songs}"
-                                      Padding="0,0,0,96">
-                        <vela:VelaListBox.Header>
+                    <ListBox Classes="SongList"
+                             assist:VelaListAssist.Variant="Plain"
+                             assist:VelaListAssist.ShowSelectionIndicator="False"
+                             assist:VelaListAssist.ShowDividers="False"
+                             ItemsSource="{Binding Songs}"
+                             Padding="0,0,0,96">
+                        <assist:VelaListAssist.Header>
                             <Grid ColumnDefinitions="56, *, 160, 76, 88">
                                 <TextBlock Grid.Column="1" Classes="daily-table-heading" Text="歌曲" VerticalAlignment="Center" />
                                 <TextBlock Grid.Column="2" Classes="daily-table-heading" Text="专辑" VerticalAlignment="Center" />
                                 <TextBlock Grid.Column="3" Classes="daily-table-heading" Text="时长" VerticalAlignment="Center" />
                                 <TextBlock Grid.Column="4" Classes="daily-table-heading" Text="操作" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" />
                             </Grid>
-                        </vela:VelaListBox.Header>
-                        <vela:VelaListBox.ItemTemplate>
+                        </assist:VelaListAssist.Header>
+                        <ListBox.ItemTemplate>
                             <DataTemplate DataType="vm:SongItem">
                                 <localControls:SongListItemControl
                                     PlayCommand="{Binding #DailyRecommendRoot.((vm:DailyRecommendViewModel)DataContext).PlaySongCommand}"
@@ -449,8 +515,8 @@
                                     ShowPlaylistDialogCommand="{Binding #DailyRecommendRoot.((vm:DailyRecommendViewModel)DataContext).ShowSongPlaylistDialogCommand}"
                                     ViewSingerCommand="{Binding #DailyRecommendRoot.((vm:DailyRecommendViewModel)DataContext).ViewSongSingerCommand}" />
                             </DataTemplate>
-                        </vela:VelaListBox.ItemTemplate>
-                    </vela:VelaListBox>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
 
                     <StackPanel VerticalAlignment="Center"
                                 HorizontalAlignment="Center"

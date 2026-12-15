@@ -1,0 +1,205 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:v="using:Vela.Avalonia.Controls"
+             xmlns:icons="using:KaMusic.Mobile.Controls"
+             xmlns:ext="using:KaMusic.Mobile.Controls.Extended"
+             xmlns:core="using:KaMusic.Mobile.Controls.Core"
+             xmlns:player="using:KaMusic.Mobile.Controls.Player"
+             xmlns:views="using:KaMusic.Mobile.Views"
+             xmlns:images="using:AsyncImageLoader"
+             xmlns:vm="using:KaMusic.Mobile.ViewModels"
+             xmlns:shared="using:KugouAvaloniaPlayer.ViewModels"
+             Background="Transparent"
+             x:Class="KaMusic.Mobile.Views.Extended.MobileProfileView" x:DataType="vm:MobileProfileViewModel">
+  <UserControl.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="HistoryInk" Color="#5444CA" />
+          <SolidColorBrush x:Key="EqualizerInk" Color="#087E71" />
+          <SolidColorBrush x:Key="CloudInk" Color="#097DC0" />
+          <SolidColorBrush x:Key="LibraryInk" Color="#B36309" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="HistoryInk" Color="#BCB3FF" />
+          <SolidColorBrush x:Key="EqualizerInk" Color="#66E2CF" />
+          <SolidColorBrush x:Key="CloudInk" Color="#83D3FF" />
+          <SolidColorBrush x:Key="LibraryInk" Color="#FFC56A" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+      <StreamGeometry x:Key="HistoryIcon">M12 2 A10 10 0 1 1 2 12 H4 A8 8 0 1 0 6.3 6.3 L9 9 H2 V2 L4.9 4.9 A10 10 0 0 1 12 2 Z M11 6 H13 V11.5 L17 14 L16 15.8 L11 12.6 Z</StreamGeometry>
+      <StreamGeometry x:Key="CloudIcon">M6 20 A6 6 0 0 1 5 8.1 A7.5 7.5 0 0 1 19.5 10 A5 5 0 0 1 19 20 Z M6 18 H19 A3 3 0 0 0 19 12 H17.5 V10 A5.5 5.5 0 0 0 6.7 8.7 L6.5 10 H6 A4 4 0 0 0 6 18 Z</StreamGeometry>
+    </ResourceDictionary>
+  </UserControl.Resources>
+  <UserControl.Styles>
+    <StyleInclude Source="avares://KaMusic.Mobile/Controls/Core/CoreStyles.axaml" />
+    <Style Selector="Border.card">
+      <Setter Property="CornerRadius" Value="22" />
+      <Setter Property="Background" Value="{DynamicResource MobileAmbientCardBrush}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource MobileAmbientCardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="1" />
+    </Style>
+    <Style Selector="Border.divider">
+      <Setter Property="BorderBrush" Value="{DynamicResource MobileAmbientCardBorderBrush}" />
+      <Setter Property="BorderThickness" Value="0,1,0,0" />
+    </Style>
+    <Style Selector="v|VelaAvatar.guest">
+      <Setter Property="Initials" Value="♪" />
+    </Style>
+    <Style Selector="Button.shortcut">
+      <Setter Property="Foreground" Value="{DynamicResource VelaForegroundBrush}" />
+      <Setter Property="Padding" Value="2,0" />
+      <Setter Property="VerticalAlignment" Value="Stretch" />
+    </Style>
+    <Style Selector="Button.shortcut Border.disc">
+      <Setter Property="Width" Value="38" />
+      <Setter Property="Height" Value="38" />
+      <Setter Property="CornerRadius" Value="19" />
+    </Style>
+    <Style Selector="Button.shortcut TextBlock">
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="FontWeight" Value="Medium" />
+      <Setter Property="TextAlignment" Value="Center" />
+      <Setter Property="TextWrapping" Value="NoWrap" />
+      <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+    </Style>
+    <Style Selector="Button.shortcut TextBlock.byline">
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+    <Style Selector="v|VelaSettingsRow">
+      <Setter Property="Padding" Value="16,6" />
+    </Style>
+    <Style Selector="v|VelaSegmentedItem">
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="FontSize" Value="13" />
+      <Setter Property="MinWidth" Value="46" />
+    </Style>
+  </UserControl.Styles>
+  <Grid>
+    <v:VelaNavigationBar x:Name="Header" ZIndex="1" Title="我的" DisplayMode="LargeTitle" CollapseLayoutHeight="False"
+                         UseGlassChrome="True" SurfaceMaterial="LiquidGlass"
+                         ScrollOffset="{Binding #TabScroll.(v:VelaMobileChrome.ScrollOffset)}">
+      <v:VelaNavigationBar.TrailingContent>
+        <Button Theme="{DynamicResource VelaIconButtonTheme}" Width="44" Height="44" CornerRadius="22"
+                Command="{Binding OpenSettingsCommand}" AutomationProperties.Name="设置">
+          <PathIcon Width="21" Height="21" Data="{DynamicResource VelaIconSettings}" />
+        </Button>
+      </v:VelaNavigationBar.TrailingContent>
+    </v:VelaNavigationBar>
+    <ScrollViewer x:Name="TabScroll" Classes="tab-scroll" v:VelaMobileChrome.TrackScroll="True">
+      <StackPanel Classes="mobile-page" Spacing="10">
+        <Border Height="{Binding #Header.Bounds.Height}" Margin="0,0,0,-2" />
+        <Border Classes="card" CornerRadius="24" Padding="14,10">
+          <Grid ColumnDefinitions="64,*,Auto" ColumnSpacing="8">
+            <Image x:Name="Portrait" Width="1" Height="1" Opacity="0" IsHitTestVisible="False"
+                   images:ImageLoader.Source="{Binding UserAvatar}" />
+            <v:VelaAvatar Classes.guest="{Binding !IsLoggedIn}" DisplayName="{Binding UserName}" Size="XLarge"
+                          Width="64" Height="64" Tone="Accent" Source="{Binding #Portrait.Source}" />
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="5">
+              <TextBlock FontSize="21" FontWeight="Bold" Text="{Binding UserName}" TextTrimming="CharacterEllipsis" />
+              <TextBlock Classes="caption" FontSize="12" IsVisible="{Binding !IsLoggedIn}" Text="登录同步歌单、听歌记录与云盘" />
+              <WrapPanel IsVisible="{Binding IsLoggedIn}">
+                <v:VelaBadge Tone="Accent" Size="Small" IsVisible="{Binding IsVip}" Content="VIP" Margin="0,0,5,0" />
+                <v:VelaBadge Tone="Accent" Size="Small" IsVisible="{Binding History.HasCloudGrade}"
+                             Content="{Binding History.CloudGradeBadgeText}" />
+              </WrapPanel>
+            </StackPanel>
+            <Button Grid.Column="2" Classes="primary" Content="登录" AutomationProperties.Name="登录酷狗音乐"
+                    MinHeight="44" Padding="16,0" CornerRadius="22" Command="{Binding OpenLoginCommand}" IsVisible="{Binding !IsLoggedIn}" />
+            <Button Grid.Column="2" Classes="ghost" Content="退出登录" Padding="8,0" CornerRadius="22"
+                    MinHeight="44" Command="{Binding LogoutCommand}" IsVisible="{Binding IsLoggedIn}" />
+          </Grid>
+        </Border>
+        <Border x:Name="QuickBar" Classes="card" Height="92" Padding="4,0">
+          <Grid ColumnDefinitions="*,*,*,*">
+            <Button Classes="ghost tile shortcut" Command="{Binding OpenHistoryCommand}" AutomationProperties.Name="播放历史与统计">
+              <StackPanel Spacing="3">
+                <Border Classes="disc" Background="#246E5DFF">
+                  <PathIcon Width="19" Height="19" Foreground="{DynamicResource HistoryInk}" Data="{StaticResource HistoryIcon}" />
+                </Border>
+                <TextBlock Text="听歌足迹" />
+                <TextBlock Classes="byline" Text="{Binding History.PlaysMetric?.DisplayValue, TargetNullValue='排行'}" />
+              </StackPanel>
+            </Button>
+            <Button Grid.Column="1" Classes="ghost tile shortcut" Command="{Binding OpenEqualizerCommand}"
+                    AutomationProperties.Name="均衡器与音效" AutomationProperties.HelpText="{Binding Settings.AudioEffectsSummary}">
+              <StackPanel Spacing="3">
+                <Border Classes="disc" Background="#2415C5AA">
+                  <PathIcon Width="19" Height="19" Foreground="{DynamicResource EqualizerInk}" Data="{x:Static icons:MobileIcons.Radio}" />
+                </Border>
+                <TextBlock Text="均衡音效" />
+                <TextBlock Classes="byline" Text="{Binding Equalizer.SelectedPreset}" />
+              </StackPanel>
+            </Button>
+            <Button Grid.Column="2" Classes="ghost tile shortcut" Command="{Binding OpenCloudCommand}" AutomationProperties.Name="音乐云盘">
+              <StackPanel Spacing="3">
+                <Border Classes="disc" Background="#242CAAFD">
+                  <PathIcon Width="21" Height="17" Foreground="{DynamicResource CloudInk}" Data="{StaticResource CloudIcon}" />
+                </Border>
+                <TextBlock Text="音乐云盘" />
+                <TextBlock Classes="byline" Text="未登录" IsVisible="{Binding !IsLoggedIn}" />
+                <TextBlock Classes="byline" Text="{Binding Cloud.Songs.Count, StringFormat='{}{0} 首'}" IsVisible="{Binding IsLoggedIn}" />
+              </StackPanel>
+            </Button>
+            <Button Grid.Column="3" Classes="ghost tile shortcut" Command="{Binding OpenLocalMusicCommand}" AutomationProperties.Name="本地与 Jellyfin">
+              <StackPanel Spacing="3">
+                <Border Classes="disc" Background="#2DFFAC29">
+                  <PathIcon Width="19" Height="17" Foreground="{DynamicResource LibraryInk}" Data="{StaticResource VelaIconFolder}" />
+                </Border>
+                <TextBlock Text="本地音乐" />
+                <TextBlock Classes="byline" Text="{Binding LocalMusic.TotalTrackCount, StringFormat='{}{0} 首'}" IsVisible="{Binding !!LocalMusic.TotalTrackCount}" />
+                <TextBlock Classes="byline" Text="导入" IsVisible="{Binding !LocalMusic.TotalTrackCount}" />
+              </StackPanel>
+            </Button>
+          </Grid>
+        </Border>
+        <Border Classes="card" Padding="8,6,8,8" IsVisible="{Binding !!#RecentSongs.ItemCount}">
+          <StackPanel>
+            <Grid ColumnDefinitions="*,Auto" Margin="8,0,0,2">
+              <TextBlock Classes="section" FontSize="18" Text="最近听过" />
+              <Button Grid.Column="1" Classes="ghost more" Content="全部  ›" Command="{Binding OpenHistoryCommand}" />
+            </Grid>
+            <ItemsControl x:Name="RecentSongs">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="shared:SongItem">
+                  <Grid ColumnDefinitions="*,44">
+                    <Button Classes="ghost tile" Padding="6,4" CommandParameter="{Binding}" AutomationProperties.Name="{Binding DisplayTitle}"
+                            Command="{Binding $parent[views:MobileMainView].Shell.Profile.History.PlaySongCommand}">
+                      <core:MobileMediaInfo Classes="compact recent" Classes.playing="{Binding IsPlaying}"
+                                            Artwork="{Binding Cover}" Title="{Binding DisplayTitle}" Subtitle="{Binding Singer}" />
+                    </Button>
+                    <Button Grid.Column="1" Classes="ghost" Width="44" Height="44" Padding="0" AutomationProperties.Name="歌曲操作"
+                            CommandParameter="{Binding}" Command="{Binding $parent[views:MobileMainView].Shell.ShowSongActionsCommand}">
+                      <PathIcon Width="18" Height="5" Data="{x:Static player:PlayerIcons.More}" Foreground="{DynamicResource VelaTextSecondaryBrush}" />
+                    </Button>
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </StackPanel>
+        </Border>
+        <Border Classes="card" Padding="0,10,0,2">
+          <StackPanel>
+            <TextBlock Classes="section" Text="外观与偏好" FontSize="18" Margin="16,0,16,4" />
+            <v:VelaSettingsRow Title="主题外观" Icon="{StaticResource VelaIconPalette}">
+              <v:VelaSegmentedControl ItemsSource="{Binding Settings.ThemeOptions}" AutoScrollToSelectedItem="False"
+                                      Background="{DynamicResource MobileAmbientPillBrush}"
+                                      SelectedIndex="{Binding Settings.ThemeIndex, Mode=TwoWay}" AutomationProperties.Name="主题外观" />
+            </v:VelaSettingsRow>
+            <Border Classes="divider">
+              <v:VelaSettingsRow Title="音质与播放设置" Icon="{StaticResource VelaIconSliders}"
+                                 Description="{Binding Settings.Player.MusicQuality, Converter={StaticResource PlaybackQualityDisplayConverter}}"
+                                 IsClickable="True" ShowChevron="True" Command="{Binding OpenSettingsCommand}" />
+            </Border>
+            <Border Classes="divider">
+              <v:VelaSettingsRow Title="检查更新" Icon="{StaticResource VelaIconInfo}" Description="{Binding Settings.VersionText}"
+                                 IsClickable="True" ShowChevron="True" Command="{Binding Settings.CheckForUpdatesCommand}" />
+            </Border>
+            <ext:UpdateStatus DataContext="{Binding Settings}" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Messaging;
+using KuGou.Net.Clients;
 using KuGou.Net.ExternalPlaylists;
 using KuGou.Net.Infrastructure.Http;
 using KuGou.Net.Infrastructure.Http.Handlers;
@@ -34,6 +35,11 @@ public sealed partial class AvaloniaAppServiceProvider
 
         .RootArg<ILoggerFactory>("loggerFactory")
         .RootArg<Dispatcher>("uiDispatcher")
+#if KUGOU_WINDOWS
+        .Bind<ISessionProtector>().As(Singleton).To<WindowsDpapiSessionProtector>()
+#else
+        .Bind<ISessionProtector>().As(Singleton).To<PassThroughSessionProtector>()
+#endif
         .Bind<ISessionPersistence>().As(Singleton).To<KugouSessionPersistence>()
         .Bind<CookieContainer>().As(Singleton).To<CookieContainer>()
         .Bind<IUiDispatcherService>().As(Singleton).To<UiDispatcherService>()
@@ -47,9 +53,11 @@ public sealed partial class AvaloniaAppServiceProvider
             CreateHttpClient(cookieContainer, signatureHandler))
         .Bind<IKgTransport>().As(Singleton).To<KgHttpTransport>()
 
-        .Bind<IKugouToastManager>().As(Singleton).To<KugouToastManager>()
-        .Bind<IKugouDialogManager>().As(Singleton).To<KugouDialogManager>()
+        .Bind<IKugouToastManager, KugouToastManager>().As(Singleton).To<KugouToastManager>()
+        .Bind<IKugouDialogManager, KugouDialogManager>().As(Singleton).To<KugouDialogManager>()
         .Bind<IHttpClientFactory>().As(Singleton).To<SimpleHttpClientFactory>()
+        .Bind<CustomDailyRecommendClient>().As(Singleton).To((IHttpClientFactory httpClientFactory) =>
+            new CustomDailyRecommendClient(httpClientFactory))
         .Bind<ICreatePlaylistDialogService>().As(Singleton).To<CreatePlaylistDialogService>()
         .Bind<IExternalPlaylistParser>().As(Singleton).To<ExternalPlaylistParser>()
         .Bind<IExternalPlaylistParseStrategy>().As(Singleton).To<NeteasePlaylistParseStrategy>()
@@ -60,7 +68,7 @@ public sealed partial class AvaloniaAppServiceProvider
         .Bind<INetworkConnectivityService>().As(Singleton).To<NetworkConnectivityService>()
         .Bind<ILoginDialogService>().As(Singleton).To<LoginDialogService>()
         .Bind<INavigationService>().As(Singleton).To<NavigationService>()
-        .Bind<IMainWindowService>().As(Singleton).To<MainWindowService>()
+        .Bind<IMainWindowService, IDesktopMainWindowService>().As(Singleton).To<MainWindowService>()
         .Bind<IStartupActivationService>().As(Singleton).To<StartupActivationService>()
         .Bind<IStartupActivationServer>().As(Singleton).To<StartupActivationServer>()
         .Bind<IDesktopLyricMousePassthroughService>().As(Singleton).To<DesktopLyricMousePassthroughService>()
@@ -72,6 +80,7 @@ public sealed partial class AvaloniaAppServiceProvider
         .Bind<IFolderPickerService>().As(Singleton).To<FolderPickerService>()
         .Bind<ISongInteractionService>().As(Singleton).To<SongInteractionService>()
         .Bind<IJellyfinClient>().As(Singleton).To<JellyfinClient>()
+        .Bind<ILocalMusicScanner>().As(Singleton).To<FileSystemMusicScanner>()
         .Bind<ILocalMusicLibraryService>().As(Singleton).To<LocalMusicLibraryService>()
         .Bind<ILocalMusicSearchDialogService>().As(Singleton).To<LocalMusicSearchDialogService>()
         .Bind<ITrackPlaylistSearchDialogService>().As(Singleton).To<TrackPlaylistSearchDialogService>()
@@ -86,6 +95,7 @@ public sealed partial class AvaloniaAppServiceProvider
         .Bind<IOnlineCollectionDetailViewModelFactory>().To<OnlineCollectionDetailViewModelFactory>()
         .Bind<IDesktopLyricViewModelFactory>().As(Singleton).To<DesktopLyricViewModelFactory>()
         .Bind<UserCreatedPlaylistCacheService>().As(Singleton).To<UserCreatedPlaylistCacheService>()
+        .Bind<DailyRecommendCacheService>().As(Singleton).To<DailyRecommendCacheService>()
 
         .Bind<PlaybackQueueManager>().As(Singleton).To<PlaybackQueueManager>()
         .Bind<PlaybackQueueCacheService>().As(Singleton).To<PlaybackQueueCacheService>()

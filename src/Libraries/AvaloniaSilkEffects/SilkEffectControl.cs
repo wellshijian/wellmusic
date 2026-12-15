@@ -5,9 +5,9 @@ using Avalonia.OpenGL;
 using Avalonia.OpenGL.Controls;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using AvaloniaSilkEffects.Engine;
 using Silk.NET.OpenGL;
 using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
 
 namespace AvaloniaSilkEffects;
 
@@ -24,6 +24,9 @@ public class SilkEffectControl : OpenGlControlBase
 {
     public static readonly StyledProperty<IEffectScene?> SceneProperty =
         AvaloniaProperty.Register<SilkEffectControl, IEffectScene?>(nameof(Scene));
+
+    public static readonly StyledProperty<IBackdropPass?> BackdropPassProperty =
+        AvaloniaProperty.Register<SilkEffectControl, IBackdropPass?>(nameof(BackdropPass));
 
     public static readonly StyledProperty<bool> IsPausedProperty =
         AvaloniaProperty.Register<SilkEffectControl, bool>(nameof(IsPaused));
@@ -57,6 +60,7 @@ public class SilkEffectControl : OpenGlControlBase
     private GL? _gl;
     private EffectDevice? _device;
     private IEffectScene? _activeScene;
+    private IBackdropPass? _activeBackdrop;
     private PixelSize _lastPixelSize;
     private double _lastRenderScaling;
     private TimeSpan _lastPresentationTimestamp;
@@ -64,6 +68,15 @@ public class SilkEffectControl : OpenGlControlBase
     private string? _lastError;
     private readonly List<Visual> _visibilityAncestors = [];
     private bool _isAttached;
+    private bool _renderFailed;
+
+    /// <summary>Include on-demand requests and seeks in the frame budget. By default,
+    /// explicit redraws remain immediate and only the continuous loop is paced.</summary>
+    public bool PaceExplicitRedraws { get; set; }
+
+    /// <summary>Opt into checking driver errors after each submitted frame.</summary>
+    public bool CheckGlErrors { get; set; }
+    public int GlErrorCount { get; private set; }
 
     // Includes ancestor visibility and the native window state. IsVisible alone
     // stays true on children when a window is hidden to the tray.
@@ -73,6 +86,12 @@ public class SilkEffectControl : OpenGlControlBase
     {
         get => GetValue(SceneProperty);
         set => SetValue(SceneProperty, value);
+    }
+
+    public IBackdropPass? BackdropPass
+    {
+        get => GetValue(BackdropPassProperty);
+        set => SetValue(BackdropPassProperty, value);
     }
 
     public bool IsPaused
@@ -148,8 +167,11 @@ public class SilkEffectControl : OpenGlControlBase
 
     public void RenderOnce()
     {
-        if (IsRenderingActive)
+        if (!IsRenderingActive) return;
+        if (!PaceExplicitRedraws)
             RequestNextFrameRendering();
+        else if (_nextFrameRequest is null)
+            ScheduleNextFrameRequest();
     }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
@@ -169,7 +191,8 @@ public class SilkEffectControl : OpenGlControlBase
             Performance.Reset();
         if (change.Property == SceneProperty || change.Property == IsPausedProperty)
             _lastPresentationTimestamp = default;
-        if (change.Property == SceneProperty || change.Property == IsPausedProperty ||
+        if (change.Property == SceneProperty || change.Property == BackdropPassProperty ||
+            change.Property == IsPausedProperty ||
             change.Property == RenderModeProperty || change.Property == ClearColorProperty ||
             change.Property == TargetFrameRateProperty || change.Property == ContentScaleProperty)
             RenderOnce();
@@ -177,46 +200,52 @@ public class SilkEffectControl : OpenGlControlBase
 
     protected override void OnOpenGlInit(GlInterface avaloniaGl)
     {
-        if (IsRenderingActive)
-            InitializeDevice(avaloniaGl);
-    }
-
-    [MemberNotNull(nameof(_device), nameof(_gl))]
-    private void InitializeDevice(GlInterface avaloniaGl)
-    {
-        try
-        {
-            _gl = GL.GetApi(avaloniaGl.GetProcAddress);
-            _device = new EffectDevice(_gl);
-            SetError(null);
-        }
-        catch (Exception exception)
-        {
-            SetError($"OpenGL initialization failed: {exception.Message}", exception);
-            _device?.Dispose();
-            _device = null;
-            _gl?.Dispose();
-            _gl = null;
-            throw;
-        }
+        // Delay allocation until there is a visible scene and a current context.
+        _renderFailed = false;
+        _submittedFrames = 0;
+        FrameStatistics = default;
+        GlErrorCount = 0;
     }
 
     protected override void OnOpenGlRender(GlInterface avaloniaGl, int framebuffer)
     {
         CancelNextFrameRequest();
-        if (!IsRenderingActive)
+        if (_renderFailed) return;
+        try
         {
-            // Visibility notifications do not make the GL context current.
-            // Use one final callback for cleanup, without updating the scene.
-            ReleaseDevice();
-            return;
+            if (!IsRenderingActive)
+            {
+                // Visibility notifications do not make the GL context current.
+                ReleaseDevice();
+                return;
+            }
+
+            RenderFrame(avaloniaGl, framebuffer);
         }
+        catch (Exception exception)
+        {
+            // Shader compilation, FBO allocation and driver entry point loading can
+            // all fail on the first draw. Wait for a fresh context before retrying.
+            _renderFailed = true;
+            ReleaseDevice();
+            SetError($"OpenGL rendering failed: {exception.Message}", exception);
+        }
+    }
+
+    private void RenderFrame(GlInterface avaloniaGl, int framebuffer)
+    {
         var prepareStarted = Stopwatch.GetTimestamp();
         var prepareAllocated = GC.GetAllocatedBytesForCurrentThread();
         if (_device is null)
-            InitializeDevice(avaloniaGl);
+        {
+            if (Scene is null) return;
+            _gl = GL.GetApi(avaloniaGl.GetProcAddress);
+            _device = new EffectDevice(_gl);
+            SetError(null);
+        }
 
         SwapSceneIfNeeded();
+        SwapBackdropIfNeeded();
         if (_activeScene is null)
             return;
 
@@ -230,6 +259,7 @@ public class SilkEffectControl : OpenGlControlBase
         {
             _lastPixelSize = pixelSize;
             _lastRenderScaling = scaling;
+            _activeBackdrop?.Resize(pixelSize, scaling);
             _activeScene.Resize(pixelSize, scaling);
         }
 
@@ -246,7 +276,9 @@ public class SilkEffectControl : OpenGlControlBase
         var interval = _lastPresentationTimestamp == default || IsPaused
             ? 0 : (presentationTimestamp - _lastPresentationTimestamp).TotalMilliseconds;
         _device.Render(_activeScene, frame, framebuffer, EffectColor.FromAvalonia(ClearColor),
-            prepareMilliseconds, prepareBytes);
+            prepareMilliseconds, prepareBytes, _activeBackdrop);
+        if (CheckGlErrors && _gl!.GetError() != GLEnum.NoError)
+            GlErrorCount++;
         _submittedFrames++;
         _lastPresentationTimestamp = presentationTimestamp;
         var fps = interval > 0 ? 1000d / interval : 0;
@@ -279,10 +311,13 @@ public class SilkEffectControl : OpenGlControlBase
             return;
         }
 
+        if (PaceExplicitRedraws)
+            delay = TimeSpan.FromMilliseconds(Math.Ceiling(delay.TotalMilliseconds));
         _nextFrameRequest = DispatcherTimer.RunOnce(() =>
         {
             _nextFrameRequest = null;
-            if (_device is not null && !IsPaused && RenderMode == EffectRenderMode.Continuous)
+            // A timer can fire early. Recheck the deadline before acquiring a surface.
+            if (PaceExplicitRedraws || _device is not null && !IsPaused && RenderMode == EffectRenderMode.Continuous)
                 RenderOnce();
         }, delay, DispatcherPriority.Render);
     }
@@ -354,9 +389,11 @@ public class SilkEffectControl : OpenGlControlBase
     private void ReleaseDevice()
     {
         var scene = _activeScene;
+        var backdrop = _activeBackdrop;
         var device = _device;
         var gl = _gl;
         _activeScene = null;
+        _activeBackdrop = null;
         _device = null;
         _gl = null;
         _lastPixelSize = default;
@@ -364,8 +401,12 @@ public class SilkEffectControl : OpenGlControlBase
         try { scene?.DisposeGpuResources(); }
         finally
         {
-            try { device?.Dispose(); }
-            finally { gl?.Dispose(); }
+            try { backdrop?.DisposeGpuResources(); }
+            finally
+            {
+                try { device?.Dispose(); }
+                finally { gl?.Dispose(); }
+            }
         }
     }
 
@@ -373,11 +414,18 @@ public class SilkEffectControl : OpenGlControlBase
     {
         CancelNextFrameRequest();
         _device?.Abandon();
+        _gl?.Dispose();
+        _lastPixelSize = default;
+        _lastRenderScaling = 0;
+        _lastPresentationTimestamp = default;
+        FrameStatistics = default;
         _activeScene = null;
+        _activeBackdrop = null;
         _device = null;
         _gl = null;
         _pacer.Reset();
-        SetError("The OpenGL context was lost. Avalonia will recreate the effect resources.");
+        // No GL calls are legal here. Request a new draw even for paused playback.
+        RenderOnce();
     }
 
     private void SwapSceneIfNeeded()
@@ -389,6 +437,17 @@ public class SilkEffectControl : OpenGlControlBase
         _lastPixelSize = default;
         if (_activeScene is not null)
             _activeScene.Initialize(_device!);
+    }
+
+    private void SwapBackdropIfNeeded()
+    {
+        if (ReferenceEquals(_activeBackdrop, BackdropPass))
+            return;
+        _activeBackdrop?.DisposeGpuResources();
+        _activeBackdrop = BackdropPass;
+        _lastPixelSize = default;
+        if (_activeBackdrop is not null)
+            _activeBackdrop.Initialize(_device!);
     }
 
     private void SetError(string? message, Exception? exception = null)

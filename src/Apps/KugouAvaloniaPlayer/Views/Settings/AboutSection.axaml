@@ -1,5 +1,4 @@
 <UserControl xmlns="https://github.com/avaloniaui"
-             xmlns:vela="using:Vela.Avalonia.Controls"
              xmlns:kc="clr-namespace:KugouAvaloniaPlayer.Controls" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:vm="using:KugouAvaloniaPlayer.ViewModels" xmlns:localControls="using:KugouAvaloniaPlayer.Controls" x:Class="KugouAvaloniaPlayer.Views.Settings.AboutSection" x:Name="UserRoot" x:DataType="vm:SettingViewModel">
     <StackPanel>
         <localControls:SettingsCard>
@@ -10,8 +9,19 @@
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
                     <TextBlock Text="{Binding AppDisplayName}" FontSize="{StaticResource VelaTextLg}" FontWeight="SemiBold" TextWrapping="Wrap" />
                     <WrapPanel>
-                        <Border Classes="Pill"><TextBlock Text="{Binding AppVersion}" /></Border>
+                        <Button Background="Transparent"
+                                BorderThickness="0"
+                                Padding="0"
+                                Margin="0,0,8,0"
+                                Command="{Binding TapVersionPillCommand}">
+                            <Border Classes="Pill"><TextBlock Text="{Binding AppVersion}" /></Border>
+                        </Button>
 </WrapPanel>
+                    <TextBlock Text="{Binding LabUnlockHint}"
+                               IsVisible="{Binding HasLabUnlockHint}"
+                               FontSize="{StaticResource VelaTextXs}"
+                               Foreground="{DynamicResource VelaAccentBrush}"
+                               TextWrapping="Wrap" />
                 </StackPanel>
                 <Button Grid.Column="2" Classes="Basic" VerticalAlignment="Center" Command="{Binding OpenRepositoryCommand}" Cursor="Hand" ToolTip.Tip="项目主页">
                     <StackPanel Orientation="Horizontal" Spacing="8">
@@ -38,7 +48,7 @@
             </localControls:SettingsRow>
             <localControls:SettingsRow ColumnDefinitions="*,Auto">
                 <TextBlock Classes="RowTitle" Text="启动时自动检查" />
-                <vela:VelaSwitch Grid.Column="1" IsChecked="{Binding AutoCheckUpdate, Mode=TwoWay}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding AutoCheckUpdate, Mode=TwoWay}" />
             </localControls:SettingsRow>
         </localControls:SettingsCard>
 

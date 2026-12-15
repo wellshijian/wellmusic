@@ -20,7 +20,6 @@ using KugouAvaloniaPlayer.Models;
 using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.Services.GlobalShortcutService;
 using SimpleAudio;
-using Vela.Avalonia.Tokens;
 
 namespace KugouAvaloniaPlayer.ViewModels;
 
@@ -50,14 +49,15 @@ public partial class SettingViewModel : PageViewModelBase
     private static readonly Color DefaultTranslationLyricColor = Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF);
     private static readonly Color DefaultTaskbarUnplayedColorValue = Color.Parse(DefaultTaskbarUnplayedColor);
     private static readonly Color DefaultTaskbarPlayedColorValue = Color.Parse(DefaultTaskbarPlayedColor);
-    private static readonly VelaSurfaceMaterial[] BottomPlaybackBarMaterialOrder =
+    private static readonly PlaybackBarMaterial[] BottomPlaybackBarMaterialOrder =
     [
-        VelaSurfaceMaterial.LiquidGlass,
-        VelaSurfaceMaterial.GlassCard,
-        VelaSurfaceMaterial.Frosted,
-        VelaSurfaceMaterial.Solid
+        PlaybackBarMaterial.LiquidGlass,
+        PlaybackBarMaterial.GlassCard,
+        PlaybackBarMaterial.Frosted,
+        PlaybackBarMaterial.Solid
     ];
 
+    private readonly PlaybackSettingsService _playbackSettings;
     private readonly INavigationService _navigation;
     private readonly LoginClient _authClient;
     private readonly IKugouDialogManager _dialogManager;
@@ -66,13 +66,14 @@ public partial class SettingViewModel : PageViewModelBase
     private readonly IFolderPickerService _folderPickerService;
     private readonly IGitHubReleaseService _releaseService;
     private readonly KgSessionManager _sessionManager;
-    private readonly IMainWindowService _mainWindowService;
+    private readonly IDesktopMainWindowService _mainWindowService;
     private readonly IDesktopLyricWindowService _desktopLyricWindowService;
     private readonly IMessenger _messenger;
     private readonly ITaskbarLyricsService _taskbarLyricsService;
     private readonly IUiPreferencesState _uiPreferencesState;
     private readonly UserClient _userClient;
     private readonly CloudListeningSyncService _cloudListeningSyncService;
+    private readonly CustomDailyRecommendClient _customDailyRecommendClient;
 
     private bool _isApplyingSettingsSnapshot;
     private int _lastAppliedOutputDeviceId = AppSettings.SystemDefaultAudioOutputDeviceId;
@@ -221,17 +222,43 @@ public partial class SettingViewModel : PageViewModelBase
 
     public bool HasGradeStatus => !string.IsNullOrWhiteSpace(GradeStatus);
 
+    private int _versionTapCount;
+    private DateTimeOffset _lastVersionTapAt = DateTimeOffset.MinValue;
+
+    [ObservableProperty] public partial bool IsCustomDailyLabVisible { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasLabUnlockHint))]
+    public partial string LabUnlockHint { get; set; } = string.Empty;
+
+    public bool HasLabUnlockHint => !string.IsNullOrWhiteSpace(LabUnlockHint);
+
+    [ObservableProperty] public partial bool CustomDailyRecommendEnabled { get; set; }
+    [ObservableProperty] public partial string CustomDailyRecommendUrl { get; set; } = string.Empty;
+    [ObservableProperty] public partial string CustomDailyRecommendToken { get; set; } = string.Empty;
+    [ObservableProperty] public partial DailyRecommendSourceOption SelectedCustomDailyRecommendSource { get; set; } = DailyRecommendSourceOption.All[0];
+    [ObservableProperty] public partial bool IsTestingCustomDailyRecommend { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasCustomDailyRecommendStatus))]
+    public partial string CustomDailyRecommendStatus { get; set; } = string.Empty;
+
+    public bool HasCustomDailyRecommendStatus => !string.IsNullOrWhiteSpace(CustomDailyRecommendStatus);
+    public DailyRecommendSourceOption[] AvailableCustomDailyRecommendSources => DailyRecommendSourceOption.All;
+
     public SettingViewModel(PlayerViewModel player, UserClient userClient, LoginClient authClient,
         IKugouDialogManager dialogManager, EqSettingsViewModel eqSettingsViewModel, KgSessionManager sessionManager,
         IGlobalShortcutService globalShortcutService, IGitHubReleaseService releaseService,
         IFolderPickerService folderPickerService, IUiPreferencesState uiPreferencesState,
-        IMainWindowService mainWindowService, IMessenger messenger, ITaskbarLyricsService taskbarLyricsService,
+        IDesktopMainWindowService mainWindowService, IMessenger messenger, ITaskbarLyricsService taskbarLyricsService,
         IDesktopLyricWindowService desktopLyricWindowService, INavigationService navigation,
-        CloudListeningSyncService cloudListeningSyncService)
+        CloudListeningSyncService cloudListeningSyncService,
+        CustomDailyRecommendClient customDailyRecommendClient)
     {
         _navigation = navigation;
         _userClient = userClient;
         _cloudListeningSyncService = cloudListeningSyncService;
+        _customDailyRecommendClient = customDailyRecommendClient;
         _authClient = authClient;
         _dialogManager = dialogManager;
         _eqSettingsViewModel = eqSettingsViewModel;
@@ -246,6 +273,7 @@ public partial class SettingViewModel : PageViewModelBase
         _taskbarLyricsService = taskbarLyricsService;
 
         Player = player;
+        _playbackSettings = new PlaybackSettingsService(player);
         EQPresetOptions = EqualizerPresets.Names;
         _eqSettingsViewModel.PresetChanged += SyncEqPreset;
         LyricFontFamilyOptions = AppFontService.LoadSystemFontFamilies();
@@ -315,6 +343,7 @@ public partial class SettingViewModel : PageViewModelBase
             NowPlayingBackgroundBlurRadius =
                 Math.Clamp(SettingsManager.Settings.NowPlayingBackgroundBlurRadius, 0.0, 80.0);
             SelectedNowPlayingBackgroundSource = SettingsManager.Settings.NowPlayingBackgroundSource;
+            LoadCustomDailyRecommendFromSettings();
         }
         finally
         {
@@ -664,7 +693,7 @@ public partial class SettingViewModel : PageViewModelBase
         SaveAndNotifyBackgroundSettings();
     }
 
-    private static int ToBottomPlaybackBarMaterialIndex(VelaSurfaceMaterial material)
+    private static int ToBottomPlaybackBarMaterialIndex(PlaybackBarMaterial material)
     {
         var index = Array.IndexOf(BottomPlaybackBarMaterialOrder, material);
         return index >= 0 ? index : 0;
@@ -695,45 +724,35 @@ public partial class SettingViewModel : PageViewModelBase
     {
         if (_isApplyingSettingsSnapshot) return;
 
-        SettingsManager.Settings.EQPreset = value;
-        SettingsManager.Save();
-        Player.UpdateAudioEffects(value, EnableSurround);
+        _playbackSettings.SetEqualizerPreset(value);
     }
 
     partial void OnEnableSurroundChanged(bool value)
     {
         if (_isApplyingSettingsSnapshot) return;
 
-        SettingsManager.Settings.EnableSurround = value;
-        SettingsManager.Save();
-        Player.UpdateAudioEffects(SelectedEQPreset, value);
+        _playbackSettings.SetSurround(value);
     }
 
     partial void OnEnableVolumeNormalizationChanged(bool value)
     {
         if (_isApplyingSettingsSnapshot) return;
 
-        SettingsManager.Settings.EnableVolumeNormalization = value;
-        SettingsManager.Save();
-        Player.SetVolumeNormalizationEnabled(value);
+        _playbackSettings.SetVolumeNormalization(value);
     }
 
     partial void OnEnableSeamlessTransitionChanged(bool value)
     {
         if (_isApplyingSettingsSnapshot) return;
 
-        SettingsManager.Settings.EnableSeamlessTransition = value;
-        SettingsManager.Save();
-        Player.SetSeamlessTransitionEnabled(value);
+        _playbackSettings.SetSeamlessTransition(value);
     }
 
     partial void OnEnableNowPlayingVisualizerChanged(bool value)
     {
         if (_isApplyingSettingsSnapshot) return;
 
-        SettingsManager.Settings.EnableNowPlayingVisualizer = value;
-        SettingsManager.Save();
-        Player.SetNowPlayingVisualizerEnabled(value);
+        _playbackSettings.SetNowPlayingVisualizer(value);
     }
 
     partial void OnSelectedOutputDeviceChanged(AudioOutputDevice? value)
@@ -766,9 +785,7 @@ public partial class SettingViewModel : PageViewModelBase
     {
         if (_isApplyingSettingsSnapshot || value == null) return;
 
-        SettingsManager.Settings.AudioChannelMode = value.Mode;
-        SettingsManager.Save();
-        Player.SetChannelMode(value.Mode);
+        _playbackSettings.SetChannelMode(value.Mode);
         RefreshDeviceChannelSummary();
     }
 
@@ -1270,6 +1287,7 @@ public partial class SettingViewModel : PageViewModelBase
             NowPlayingBackgroundBlurRadius =
                 Math.Clamp(SettingsManager.Settings.NowPlayingBackgroundBlurRadius, 0.0, 80.0);
             SelectedNowPlayingBackgroundSource = SettingsManager.Settings.NowPlayingBackgroundSource;
+            LoadCustomDailyRecommendFromSettings();
         }
         finally
         {
@@ -1832,6 +1850,158 @@ public partial class SettingViewModel : PageViewModelBase
         var snapshot = SettingsManager.Settings.GlobalShortcuts.Clone();
         snapshot.EnableGlobalShortcuts = EnableGlobalShortcuts;
         return snapshot;
+    }
+
+    private void LoadCustomDailyRecommendFromSettings()
+    {
+        var cfg = SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
+        IsCustomDailyLabVisible = cfg.LabUnlocked;
+        CustomDailyRecommendEnabled = cfg.Enabled;
+        CustomDailyRecommendUrl = cfg.Url ?? string.Empty;
+        CustomDailyRecommendToken = cfg.BearerToken ?? string.Empty;
+        SelectedCustomDailyRecommendSource = DailyRecommendSourceOption.Find(cfg.DefaultSource);
+    }
+
+    [RelayCommand]
+    private void TapVersionPill()
+    {
+        if (IsCustomDailyLabVisible)
+        {
+            LabUnlockHint = "实验室入口已解锁，可在「通用」设置底部查看。";
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastVersionTapAt > TimeSpan.FromSeconds(2.5))
+            _versionTapCount = 0;
+
+        _lastVersionTapAt = now;
+        _versionTapCount++;
+
+        const int requiredTaps = 5;
+        if (_versionTapCount < 3)
+            return;
+
+        if (_versionTapCount < requiredTaps)
+        {
+            LabUnlockHint = $"再点击 {requiredTaps - _versionTapCount} 次解锁实验室入口";
+            return;
+        }
+
+        _versionTapCount = 0;
+        var cfg = SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
+        cfg.LabUnlocked = true;
+        SettingsManager.Save();
+        IsCustomDailyLabVisible = true;
+        LabUnlockHint = "已解锁实验室入口：前往「通用」设置底部配置自定义每日推荐。";
+    }
+
+    [RelayCommand]
+    private void HideCustomDailyLab()
+    {
+        var cfg = SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
+        cfg.LabUnlocked = false;
+        SettingsManager.Save();
+        IsCustomDailyLabVisible = false;
+        LabUnlockHint = string.Empty;
+    }
+
+    partial void OnCustomDailyRecommendEnabledChanged(bool value)
+    {
+        if (_isApplyingSettingsSnapshot)
+            return;
+
+        SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
+        SettingsManager.Settings.CustomDailyRecommend.Enabled = value;
+        SettingsManager.Save();
+        _messenger.Send(new CustomDailyRecommendSettingsChangedEvent());
+    }
+
+    partial void OnSelectedCustomDailyRecommendSourceChanged(DailyRecommendSourceOption value)
+    {
+        if (_isApplyingSettingsSnapshot || value is null)
+            return;
+
+        SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
+        SettingsManager.Settings.CustomDailyRecommend.DefaultSource = CustomDailyRecommendClient.NormalizeSource(value.Key);
+        SettingsManager.Save();
+        _messenger.Send(new CustomDailyRecommendSettingsChangedEvent());
+    }
+
+    [RelayCommand]
+    private void SaveCustomDailyRecommendSettings()
+    {
+        var url = CustomDailyRecommendUrl?.Trim() ?? string.Empty;
+        var token = CustomDailyRecommendToken?.Trim() ?? string.Empty;
+        var sourceKey = CustomDailyRecommendClient.NormalizeSource(SelectedCustomDailyRecommendSource?.Key);
+
+        if (CustomDailyRecommendEnabled && !string.IsNullOrWhiteSpace(url))
+        {
+            try
+            {
+                _ = CustomDailyRecommendClient.BuildRequestUri(url, sourceKey);
+            }
+            catch (ArgumentException ex)
+            {
+                CustomDailyRecommendStatus = ex.Message;
+                return;
+            }
+        }
+
+        CustomDailyRecommendUrl = url;
+        CustomDailyRecommendToken = token;
+
+        var cfg = SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
+        cfg.Enabled = CustomDailyRecommendEnabled;
+        cfg.Url = url;
+        cfg.BearerToken = token;
+        cfg.DefaultSource = sourceKey;
+        SettingsManager.Save();
+        _messenger.Send(new CustomDailyRecommendSettingsChangedEvent());
+        CustomDailyRecommendStatus = "已保存并应用到每日推荐。";
+    }
+
+    [RelayCommand]
+    private async Task TestCustomDailyRecommendAsync()
+    {
+        if (IsTestingCustomDailyRecommend)
+            return;
+
+        var url = CustomDailyRecommendUrl?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            CustomDailyRecommendStatus = "请先填写自定义日推服务地址。";
+            return;
+        }
+
+        IsTestingCustomDailyRecommend = true;
+        CustomDailyRecommendStatus = "正在测试连接...";
+        try
+        {
+            var sourceKey = CustomDailyRecommendClient.NormalizeSource(SelectedCustomDailyRecommendSource?.Key);
+            var probeSource = sourceKey == "wellmusic" ? "all" : sourceKey;
+            var response = await _customDailyRecommendClient.FetchAsync(
+                new CustomDailyRecommendOptions(url, CustomDailyRecommendToken?.Trim(), probeSource, TimeSpan.FromSeconds(10)));
+
+            var count = response?.Songs.Count ?? 0;
+            if (count == 0)
+            {
+                CustomDailyRecommendStatus = $"连接成功，但返回歌曲数为 0（{response?.SubTitle ?? "请先在服务端控制台同步数据"}）。";
+            }
+            else
+            {
+                var subtitle = string.IsNullOrWhiteSpace(response?.SubTitle) ? string.Empty : $"（{response.SubTitle}）";
+                CustomDailyRecommendStatus = $"连接成功：获取到 {count} 首推荐歌曲{subtitle}";
+            }
+        }
+        catch (Exception ex)
+        {
+            CustomDailyRecommendStatus = $"连接失败：{ex.Message}";
+        }
+        finally
+        {
+            IsTestingCustomDailyRecommend = false;
+        }
     }
 }
 

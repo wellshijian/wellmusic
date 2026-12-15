@@ -1,8 +1,14 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Avalonia.Data.Converters;
+using Vela.Avalonia.Charts;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using KugouAvaloniaPlayer.Controls;
 using KugouAvaloniaPlayer.ViewModels;
 using Vela.Avalonia.Controls;
 
@@ -10,6 +16,27 @@ namespace KugouAvaloniaPlayer.Views;
 
 public partial class HistoryView : UserControl
 {
+    public static readonly IValueConverter ChartConverter = new HistoryChartConverter();
+
+    private sealed class HistoryChartConverter : IValueConverter
+    {
+        public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) => value switch
+        {
+            HistoryDeltaTone.Accent => VelaBadgeTone.Accent,
+            HistoryDeltaTone.Success => VelaBadgeTone.Success,
+            HistoryDeltaTone.Warning => VelaBadgeTone.Warning,
+            HistoryDeltaTone.Neutral => VelaBadgeTone.Neutral,
+            IReadOnlyList<HistoryDailyHeatmapEntry> days =>
+                days.Select(static day => new VelaHeatmapEntry(day.Day, day.Value)).ToArray(),
+            IReadOnlyList<HistoryChartPoint> points =>
+                points.Select(static point => new VelaBarDatum(point.Label, point.Value)).ToArray(),
+            _ => AvaloniaProperty.UnsetValue
+        };
+
+        public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+            AvaloniaProperty.UnsetValue;
+    }
+
     private const double CompactLayoutThreshold = 700;
     private bool? _isCompactLayout;
 
@@ -113,8 +140,8 @@ public partial class HistoryView : UserControl
     /// <summary>清空完成后复位长按按钮并收起弹层。</summary>
     private void FinishClear(object? sender)
     {
-        if (sender is VelaHoldToConfirm hold)
-            hold.IsConfirmed = false;
+        if (sender is HoldToClearButton hold)
+            hold.Reset();
         ClearButton.Flyout?.Hide();
     }
 }

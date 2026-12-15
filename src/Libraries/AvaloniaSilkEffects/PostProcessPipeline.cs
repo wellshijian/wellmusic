@@ -241,10 +241,20 @@ internal sealed class PostProcessPipeline : IDisposable
         _blurUp = CreateChain(device, BlurLevels);
         _streakPing = device.CreateRenderTarget(depthStencil: false);
         _streakPong = device.CreateRenderTarget(depthStencil: false);
-        _downShader = device.CreateShader(FullscreenVertex, DownFragment, "effects-dual-down");
-        _upShader = device.CreateShader(FullscreenVertex, UpFragment, "effects-dual-up");
-        _streakShader = device.CreateShader(FullscreenVertex, StreakFragment, "effects-streak");
-        _compositeShader = device.CreateShader(FullscreenVertex, CompositeFragment, "effects-composite");
+        try
+        {
+            _downShader = device.CreateShader(FullscreenVertex, DownFragment, "effects-dual-down");
+            _upShader = device.CreateShader(FullscreenVertex, UpFragment, "effects-dual-up");
+            _streakShader = device.CreateShader(FullscreenVertex, StreakFragment, "effects-streak");
+            _compositeShader = device.CreateShader(FullscreenVertex, CompositeFragment, "effects-composite");
+        }
+        catch
+        {
+            _downShader?.Dispose();
+            _upShader?.Dispose();
+            _streakShader?.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Binds the scene's render target (the output, or an offscreen source) and clears it.</summary>
@@ -254,7 +264,8 @@ internal sealed class PostProcessPipeline : IDisposable
         EffectColor clearColor,
         bool enabled,
         float resolutionScale,
-        int multisampleCount = 1)
+        int multisampleCount = 1,
+        bool clearColorAttachment = true)
     {
         FrameDrawCalls = 0;
         var samples = Math.Clamp(multisampleCount, 1, Math.Max(1, _maxSamples));
@@ -279,10 +290,11 @@ internal sealed class PostProcessPipeline : IDisposable
         if (samples > 1) _device.SetTarget(_multisampleSource);
         else if (_usesOffscreen) _device.SetTarget(_source);
         _device.SetViewport(new GpuRect(0, 0, renderWidth, renderHeight));
-        _device.Clear(clearColor.Premultiplied(), stencil: true);
+        var shouldClearColor = _usesOffscreen || clearColorAttachment;
+        _device.Clear(shouldClearColor ? clearColor.Premultiplied() : null, stencil: true);
     }
 
-    public void End(GpuRenderTarget output, PostProcessSettings settings)
+    public void End(GpuRenderTarget output, PostProcessSettings settings, bool blendOverOutput = false)
     {
         if (!_usesOffscreen)
             return;
@@ -349,6 +361,7 @@ internal sealed class PostProcessPipeline : IDisposable
         }
 
         device.SetTarget(output);
+        device.SetBlend(blendOverOutput ? GpuBlend.Alpha : GpuBlend.None);
         var shader = _compositeShader;
         shader.SetTexture("uSource", sourceTexture);
         shader.SetTexture("uBlurred", blurredTexture);

@@ -1,0 +1,910 @@
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Headless.XUnit;
+using Avalonia.Input;
+using Avalonia.Input.Raw;
+using Avalonia.Logging;
+using Avalonia.Media;
+using Avalonia.Platform;
+using Avalonia.Styling;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using KaMusic.Mobile.Controls.Core;
+using KaMusic.Mobile.Services;
+using KaMusic.Mobile.ViewModels;
+using KaMusic.Mobile.Views;
+using KaMusic.Mobile.Views.Core;
+using KaMusic.Tests;
+using KuGou.Net.Abstractions.Models;
+using KugouAvaloniaPlayer.Models;
+using KugouAvaloniaPlayer.Services;
+using KugouAvaloniaPlayer.ViewModels;
+using Vela.Avalonia.Controls;
+using Xunit;
+
+namespace KaMusic.Mobile.Tests;
+
+public sealed class CoreViewsTests
+{
+    [AvaloniaFact]
+    public void AmbientShaderCompilesFromTheMobileAssemblyAndDetailsStayOpaque()
+    {
+        using var host = new Host();
+        var main = Assert.IsType<MobileMainView>(host.Window.Content);
+        var ambient = Assert.Single(host.Visible<VelaShaderBackground>());
+        Assert.False(ambient.IsAnimated);
+        Assert.False(ambient.IsHitTestVisible);
+        Assert.Equal("SukiAmbientBubble.sksl", ambient.ShaderFile);
+        var shader = VelaShaderEffect.FromEmbeddedResource(ambient.ShaderFile!, typeof(MobileMainView).Assembly);
+        Assert.Equal(shader.RawSource, ambient.ShaderCode);
+        Assert.Contains("computeBubble", shader.RawSource);
+        Assert.True(ambient.Bounds.Width >= main.Bounds.Width);
+        var stack = Assert.Single(host.Visible<VelaNavigationStack>());
+        Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(stack.Background).Color);
+        Assert.Equal(Colors.Transparent, Assert.IsAssignableFrom<ISolidColorBrush>(Assert.Single(host.Visible<VelaPageDeck>()).Background).Color);
+        host.Shell.OpenSearchCommand.Execute(null);
+        var detail = Assert.IsType<DockPanel>(stack.CurrentContent);
+        foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+        {
+            host.Window.RequestedThemeVariant = theme;
+            host.Layout();
+            Assert.Equal(255, Assert.IsAssignableFrom<ISolidColorBrush>(detail.Background).Color.A);
+            using var frame = host.Window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+        }
+    }
+
+    [AvaloniaFact]
+    public void HomeShowsFiveDailySongsWithFullQueueCommandsAndActions()
+    {
+        using var host = new Host();
+        var home = host.Check<MobileDiscoverView>(host.Shell.Discover);
+        var daily = host.Shell.DailyRecommend;
+        var preview = home.GetControl<Border>("DailyPreview");
+        Assert.False(preview.IsVisible);
+        var songs = Enumerable.Range(1, 8).Select(Track).ToArray();
+        daily.Songs.AddRange(songs);
+        daily.CurrentFmPreviewSong = Track(9);
+        host.Layout();
+        Assert.True(preview.IsEffectivelyVisible);
+        Assert.Same(host.Shell.OpenDailyRecommendCommand, home.GetControl<Button>("DailyHero").Command);
+        Assert.Same(songs[0], home.GetControl<Image>("DailyArtwork").DataContext);
+        Assert.True(home.GetControl<Button>("FmHero").IsEffectivelyVisible);
+        Assert.Same(daily.PlayPersonalFmCommand, home.GetControl<Button>("FmPlay").Command);
+        Assert.Contains(host.Visible<TextBlock>(), text => text.Text == daily.FmCardTagline);
+        foreach (var name in new[] { "PlayAll", "DailyPlay" })
+        {
+            var play = home.GetControl<Button>(name);
+            Assert.Same(daily.PlaySongCommand, play.Command);
+            Assert.Same(songs[0], play.CommandParameter);
+        }
+        var rows = home.GetControl<ItemsControl>("DailySongs");
+        Assert.Equal(songs.Take(5), rows.Items.Cast<SongItem>());
+        var buttons = rows.GetVisualDescendants().OfType<Button>().ToList();
+        Assert.Equal(songs.Take(5), buttons.Where(b => b.Command == daily.PlaySongCommand).Select(b => b.CommandParameter));
+        Assert.All(rows.GetVisualDescendants().OfType<MobileMediaInfo>(), info =>
+            Assert.Equal(new Size(44, 44), info.GetVisualDescendants().OfType<Border>().Single(b => b.Classes.Contains("cover")).Bounds.Size));
+        var actions = buttons.Single(b => b.Command == host.Shell.ShowSongActionsCommand && ReferenceEquals(b.CommandParameter, songs[1]));
+        host.Tap(actions);
+        Assert.Single(host.Visible<VelaActionSheet>());
+    }
+
+    [AvaloniaFact]
+    public void PopulatedSectionsDoNotCollapseOrShowSkeletonsDuringRefresh()
+    {
+        using var host = new Host();
+        var shell = host.Shell;
+        var discover = shell.Discover;
+        discover.IsPlaylistsLoading = discover.IsRanksLoading = discover.IsTopCardsLoading = true;
+        host.Layout();
+        Assert.NotEmpty(host.Visible<VelaSkeleton>());
+        PopulateHome(shell);
+        host.Layout();
+        Assert.Empty(host.Visible<VelaSkeleton>());
+        var scroll = Assert.IsType<ScrollViewer>(Assert.IsType<MobileMainView>(host.Window.Content).ActiveScroll);
+        var extent = scroll.Extent;
+        discover.IsPlaylistsLoading = discover.IsRanksLoading = discover.IsTopCardsLoading = false;
+        discover.IsLoading = shell.DailyRecommend.IsDailyRecommendationsLoading = true;
+        host.Layout();
+        Assert.Equal(extent, scroll.Extent);
+        Assert.False(Assert.Single(host.Visible<VelaPullToRefresh>()).IsRefreshing);
+        host.Tap(Assert.Single(host.Visible<MobileDiscoverView>()).GetControl<Button>("AllDaily"));
+        host.Check<MobileDailyRecommendView>(shell.DailyRecommend);
+        Assert.Empty(host.Visible<VelaSkeleton>());
+        Assert.False(Assert.Single(host.Visible<VelaPullToRefresh>()).IsRefreshing);
+        Assert.True(shell.Navigation.PopPage());
+        shell.SelectedTabIndex = 2;
+        shell.Library.IsLoadingPlaylists = true;
+        host.Layout();
+        Assert.Single(host.Visible<VelaSkeleton>());
+        shell.Library.Items.Add(new PlaylistItem { Name = "自建", Type = PlaylistType.Online });
+        host.Layout();
+        Assert.Empty(host.Visible<VelaSkeleton>());
+        Assert.True(Assert.Single(host.Visible<MobileLibraryView>()).GetControl<ItemsControl>("Playlists").IsEffectivelyVisible);
+    }
+
+    [AvaloniaFact]
+    public async Task EmptyRefreshResponsesKeepTheLastGoodFeedForTheSameChannel()
+    {
+        using var host = new Host();
+        var shell = host.Shell;
+        PopulateHome(shell);
+        host.Layout();
+        var firstPlaylist = shell.Discover.Playlists[0];
+        var firstSong = shell.DailyRecommend.Songs[0];
+        var firstChart = shell.Discover.RankCards[0];
+        var firstTheme = shell.Discover.TopCards[0];
+        // The headless HTTP handler returns an empty response for each request.
+        await shell.Discover.RefreshDiscoveryCommand.ExecuteAsync(null);
+        await shell.DailyRecommend.RefreshDailyRecommendationsCommand.ExecuteAsync(null);
+        host.Layout();
+        Assert.Same(firstSong, shell.DailyRecommend.Songs[0]);
+        Assert.Same(firstPlaylist, shell.Discover.Playlists[0]);
+        Assert.Same(firstChart, shell.Discover.RankCards[0]);
+        Assert.Same(firstTheme, shell.Discover.TopCards[0]);
+        Assert.Empty(host.Visible<VelaSkeleton>());
+        shell.Discover.SelectedPlaylistChannelIndex = 1;
+        await shell.Discover.RetryPlaylistsCommand.ExecuteAsync(null);
+        Assert.Empty(shell.Discover.Playlists);
+    }
+
+    [AvaloniaFact]
+    public void HomeDragBackFromBottomAndNavigationKeepLoadedContentUntilAFreshPull()
+    {
+        using var host = new Host();
+        var shell = host.Shell;
+        PopulateHome(shell);
+        var home = host.Check<MobileDiscoverView>(shell.Discover);
+        var scroll = home.GetControl<ScrollViewer>("TabScroll");
+        // Keep independent drags deterministic without momentum from the previous release.
+        scroll.IsScrollInertiaEnabled = false;
+        var refresh = Assert.Single(host.Visible<VelaPullToRefresh>());
+        var command = shell.Discover.RefreshDiscoveryCommand;
+        Assert.Same(command, refresh.RefreshCommand);
+        var preview = home.GetControl<ItemsControl>("DailySongs").ItemsSource;
+        var albums = home.GetControl<ItemsControl>("Albums").ItemsSource;
+        Assert.True(scroll.ScrollBarMaximum.Y >= 500);
+        scroll.ScrollToEnd();
+        host.Layout();
+        DragDown();
+        Assert.True(scroll.Offset.Y < scroll.ScrollBarMaximum.Y);
+        scroll.Offset = new Vector(0, 500);
+        host.Layout();
+        Assert.Equal(500, scroll.Offset.Y);
+        var loading = new List<string?>();
+        shell.Discover.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName is nameof(DiscoverViewModel.IsLoading) or nameof(DiscoverViewModel.IsPlaylistsLoading)
+                or nameof(DiscoverViewModel.IsRanksLoading) or nameof(DiscoverViewModel.IsTopCardsLoading))
+                loading.Add(change.PropertyName);
+        };
+        shell.SelectedTabIndex = 3;
+        host.Layout();
+        shell.SelectedTabIndex = 0;
+        host.Layout();
+        shell.OpenDailyRecommendCommand.Execute(null);
+        host.Layout();
+        Assert.True(shell.Navigation.PopPage());
+        host.Layout();
+        Assert.Equal(500, scroll.Offset.Y);
+        Assert.Same(preview, home.GetControl<ItemsControl>("DailySongs").ItemsSource);
+        Assert.Same(albums, home.GetControl<ItemsControl>("Albums").ItemsSource);
+        DragDown();
+        Assert.True(scroll.Offset.Y < 500);
+        scroll.Offset = new Vector(0, 40);
+        host.Layout();
+        DragDown();
+        Assert.Equal(0, scroll.Offset.Y);
+        Assert.False(refresh.IsRefreshing);
+        Assert.Null(command.ExecutionTask);
+        Assert.Empty(loading);
+        // A new press starting at the top must still invoke the real refresh command.
+        DragDown();
+        Assert.NotNull(command.ExecutionTask);
+
+        void DragDown()
+        {
+            using var finger = host.Window.TouchBegin(new Point(110, 170));
+            host.Window.TouchMove(finger, new Point(110, 250));
+            host.Layout();
+            host.Window.TouchMove(finger, new Point(110, 390));
+            host.Layout();
+            host.Window.TouchEnd(finger, new Point(110, 390));
+            host.Layout();
+        }
+    }
+
+    private static void PopulateHome(MobileShellViewModel shell)
+    {
+        shell.DailyRecommend.Songs.AddRange(Enumerable.Range(1, 8).Select(Track));
+        shell.Discover.Playlists.AddRange(Enumerable.Range(1, 15).Select(i => new DiscoverPlaylist { Name = $"歌单 {i}" }));
+        shell.Discover.RankCards.Add(new DiscoverRankCard { Name = "热歌榜" });
+        shell.Discover.TopCards.Add(new DiscoverTopCard { Title = "今日精选", TagLabel = "新声", Songs = { Track(9) } });
+    }
+
+    [AvaloniaFact]
+    public void TabHeaderCollapseKeepsHeaderAndViewportLayoutValid()
+    {
+        using var host = new Host(traceLayout: true);
+        var main = Assert.IsType<MobileMainView>(host.Window.Content);
+        VelaSafeArea.SetSimulatedInsets(main, new Thickness(0, 24, 0, 16));
+        for (var index = 0; index < 4; index++)
+        {
+            host.Shell.SelectedTabIndex = index;
+            host.Layout();
+            var scroll = Assert.IsType<ScrollViewer>(main.ActiveScroll);
+            Assert.Contains("tab-scroll", scroll.Classes);
+            Assert.Null(scroll.OpacityMask);
+            var header = Assert.Single(host.Visible<VelaNavigationBar>());
+            Assert.False(header.CollapseLayoutHeight);
+            var content = Assert.IsType<StackPanel>(scroll.Content);
+            // Even a signed-out tab with no network data needs room to scroll.
+            content.MinHeight = 1500;
+            host.Layout();
+            var bounds = header.Bounds;
+            var viewport = scroll.Viewport;
+            Assert.Equal(header.TranslatePoint(default, main)!.Value.Y, scroll.TranslatePoint(default, main)!.Value.Y);
+            Assert.Equal(24 + 48, bounds.Height);
+            Assert.Equal(0, header.TranslatePoint(default, main)!.Value.Y);
+            Assert.Equal(0, content.Margin.Top);
+            Assert.Equal(bounds.Height, content.Children[0].Bounds.Height);
+            Assert.Equal(bounds.Height + 8, content.Children[1].TranslatePoint(default, main)!.Value.Y);
+            Assert.Contains(header, host.LayoutEvents);
+            Assert.Contains(scroll, host.LayoutEvents);
+            host.LayoutEvents.Clear();
+            foreach (var offset in Enumerable.Range(0, 501).Append(0))
+            {
+                scroll.Offset = new Vector(0, offset);
+                host.Window.UpdateLayout();
+                Assert.Equal(offset, header.ScrollOffset);
+                Assert.Equal(Math.Min(1, offset / header.CollapseDistance), header.CollapseProgress);
+                Assert.Equal(bounds, header.Bounds);
+                Assert.Equal(viewport, scroll.Viewport);
+            }
+            host.Layout();
+            Assert.DoesNotContain(header, host.LayoutEvents);
+            Assert.DoesNotContain(scroll, host.LayoutEvents);
+        }
+    }
+
+    [AvaloniaFact]
+    public void HomeShelvesTruncateLongTitlesAndLeaveRoomForTheSubtitle()
+    {
+        using var host = new Host();
+        const string title = "一张足够长的歌单或专辑名称用来验证单行省略号";
+        var discover = host.Shell.Discover;
+        discover.Playlists.Add(new DiscoverPlaylist { Name = title, CreatorName = "创建者" });
+        var song = Track(1);
+        song.AlbumName = title;
+        discover.TopCards.Add(new DiscoverTopCard { Songs = { song } });
+        host.Layout();
+        var cards = host.Visible<MobilePlaylistCard>().ToArray();
+        Assert.Equal(2, cards.Length);
+        foreach (var card in cards)
+        {
+            var shelf = card.FindAncestorOfType<ScrollViewer>()!;
+            Assert.InRange(shelf.Bounds.Height, 192, 196);
+            var labels = card.GetVisualDescendants().OfType<TextBlock>().ToList();
+            var name = Assert.Single(labels, label => label.Text == title);
+            Assert.Equal(1, name.MaxLines);
+            Assert.Equal(TextWrapping.NoWrap, name.TextWrapping);
+            Assert.Same(TextTrimming.CharacterEllipsis, name.TextTrimming);
+            var subtitle = Assert.Single(labels, label => label.Text == card.Subtitle);
+            var bottom = subtitle.TranslatePoint(new Point(0, subtitle.Bounds.Height), shelf)!.Value.Y;
+            Assert.InRange(shelf.Bounds.Height - bottom, 0, 16);
+        }
+    }
+
+    [AvaloniaFact]
+    public void DiscoveryRealizesOnlyNearbyPlaylistCovers()
+    {
+        using var host = new Host();
+        var playlists = host.Shell.Discover.Playlists;
+        playlists.AddRange(Enumerable.Range(1, 30).Select(i => new DiscoverPlaylist { Name = $"歌单 {i}" }));
+        host.Layout();
+        var cards = host.Visible<MobilePlaylistCard>().ToList();
+        Assert.InRange(cards.Count, 2, 10);
+        var shelf = cards[0].FindAncestorOfType<ScrollViewer>()!;
+        shelf.Offset = new Vector(shelf.ScrollBarMaximum.X, 0);
+        host.Layout();
+        Assert.Contains(host.Visible<MobilePlaylistCard>(), card => ReferenceEquals(card.CommandParameter, playlists[^1]));
+    }
+
+    [AvaloniaFact]
+    public void NineScreensRenderWithTheirAppCoreModels()
+    {
+        using var host = new Host();
+        var shell = host.Shell;
+        using var collection = host.Root.Collections.CreatePlaylist(new SearchPlaylistItem
+        {
+            Name = "午后小调", CreatorName = "测试用户", ListId = 1, SongCount = 1
+        });
+        using var singer = host.Root.Singers.Create("1", "测试歌手");
+        var tags = host.Root.Tags.Create();
+        collection.Songs.Add(Track(1));
+        singer.Songs.Add(Track(2));
+        shell.DailyRecommend.Songs.Add(Track(3));
+        host.Check<MobileDiscoverView>(shell.Discover);
+        host.Push<MobileDailyRecommendView>(shell.DailyRecommend);
+        host.Push<MobileRankView>(shell.Rank);
+        host.Push<MobileDiscoverTagView>(tags);
+        shell.OpenSearchCommand.Execute(null);
+        host.Check<MobileSearchView>(shell.Search);
+        shell.Navigation.PopPage();
+        shell.SelectedTabIndex = 2;
+        host.Check<MobileLibraryView>(shell.Library);
+        host.Push<MobileCollectionDetailView>(collection);
+        host.Push<MobileSingerView>(singer);
+        shell.Profile.OpenLoginCommand.Execute(null);
+        host.Check<MobileLoginView>(shell.Profile.Login);
+    }
+
+    [AvaloniaFact]
+    public void DiscoveryOpensAlbumDailyAndFm()
+    {
+        using var host = new Host();
+        var shell = host.Shell;
+        var card = new DiscoverTopCard { Title = "每日精选", TagLabel = "新声" };
+        card.Songs.AddRange([Track(1), Track(2)]);
+        shell.Discover.TopCards.Add(card);
+        host.Check<MobileDiscoverView>(shell.Discover);
+        var album = Assert.Single(host.Visible<MobilePlaylistCard>());
+        Assert.Equal("山与海", album.Title);
+        Assert.Same(shell.Search.OpenAlbumCommand, album.Command);
+        host.Tap(album);
+        Assert.IsType<OnlineCollectionDetailViewModel>(shell.Navigation.CurrentPage);
+        shell.Navigation.PopPage();
+        host.Layout();
+        host.Tap(host.Visible<Button>().Single(button => button.Command == shell.OpenDailyRecommendCommand));
+        Assert.Same(shell.DailyRecommend, shell.Navigation.CurrentPage);
+        shell.Navigation.PopPage();
+        host.Layout();
+        var fm = host.Visible<TextBlock>().Single(text => text.Text == "私人 FM");
+        host.Tap(fm);
+        Assert.Equal(1, shell.SelectedTabIndex);
+    }
+
+    [AvaloniaFact]
+    public void RankCategoriesSwitchAndOpenTheSelectedChart()
+    {
+        using var host = new Host();
+        var rank = host.Shell.Rank;
+        var hot = new RankSection { Title = "热榜", Items = { new RankItem { Name = "热歌榜", RankId = 1 } } };
+        var newSongs = new RankSection { Title = "新歌", Items = { new RankItem { Name = "新歌榜", RankId = 2 } } };
+        rank.RankSections.AddRange([hot, newSongs]);
+        host.Shell.Discover.OpenRanksPageCommand.Execute(null);
+        var page = host.Check<MobileRankView>(rank);
+        var first = Assert.Single(host.Visible<MobilePlaylistCard>());
+        Assert.Same(hot.Items[0], first.CommandParameter);
+        var title = Assert.Single(first.GetVisualDescendants().OfType<TextBlock>(), label => label.Classes.Contains("title"));
+        Assert.Equal(2, title.MaxLines);
+        Assert.Equal(TextWrapping.Wrap, title.TextWrapping);
+        host.Tap(page.FindControl<VelaSegmentedControl>("RankCategories")!.ContainerFromIndex(1)!);
+        var card = Assert.Single(host.Visible<MobilePlaylistCard>());
+        Assert.Same(newSongs.Items[0], card.CommandParameter);
+        host.Tap(card);
+        Assert.Same(newSongs.Items[0], rank.SelectedRank);
+        Assert.True(rank.IsShowingSongs);
+    }
+
+    [AvaloniaFact]
+    public void AlbumSearchOpensDetailAndBatchActions()
+    {
+        using var host = new Host();
+        var shell = host.Shell;
+        shell.OpenSearchCommand.Execute(null);
+        shell.Search.SelectedSearchTypeIndex = (int)SearchType.Album;
+        shell.Search.Albums.Add(new SearchAlbumItem { AlbumId = 17, Name = "山与海", SingerName = "测试歌手" });
+        shell.Search.HasSearched = true;
+        host.Layout();
+        host.Tap(host.Visible<Button>().Single(button => button.Command == shell.Search.OpenAlbumCommand));
+        var detail = Assert.IsType<OnlineCollectionDetailViewModel>(shell.Navigation.CurrentPage);
+        detail.Songs.Add(Track(1));
+        host.Check<MobileCollectionDetailView>(detail);
+        Assert.Contains(host.Visible<Button>(), button => button.Command == detail.CollectCommand);
+        host.Tap(host.Visible<Button>().Single(button => AutomationProperties.GetName(button) == "批量管理"));
+        var list = host.Visible<ListBox>().Single(box => box.DataContext is SongBatchActionDialogViewModel);
+        Assert.Single(list.Items);
+    }
+
+    [AvaloniaFact]
+    public async Task SingerHeaderRendersFirstSongArtworkWhenTheArtistHasNoPhoto()
+    {
+        using var host = new Host();
+        const string url = "http://img.kugou.com/400/cover.jpg";
+        var token = TestContext.Current.CancellationToken;
+        using var asset = AssetLoader.Open(new Uri("avares://KaMusic.AppCore/Assets/LikeList.jpg"));
+        using var buffer = new MemoryStream();
+        await asset.CopyToAsync(buffer, token);
+        var handler = new ArtworkTests.CoverHandler(buffer.ToArray());
+        handler.Release.SetResult();
+        using var http = new HttpClient(handler);
+        var previous = AsyncImageLoader.ImageLoader.AsyncImageLoader;
+        var cache = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var loader = new BoundedDiskCachedWebImageLoader(cache.FullName, TimeSpan.FromDays(1), http);
+            AsyncImageLoader.ImageLoader.AsyncImageLoader = loader;
+            using var singer = new SingerTestTransport(null, null, "http://img.kugou.com/{size}/cover.jpg").CreateSinger();
+            host.Shell.Navigation.PushPage(singer);
+            var view = host.Check<MobileSingerView>(singer);
+            var header = Assert.Single(view.GetVisualDescendants().OfType<MobileMediaInfo>(), info => info.Classes.Contains("avatar"));
+            Assert.Equal(url, header.Artwork);
+            var image = Assert.Single(header.GetVisualDescendants().OfType<Image>());
+            Assert.Equal(Stretch.UniformToFill, image.Stretch);
+            for (var i = 0; i < 100 && image.Source is null; i++)
+            {
+                await Task.Delay(10, token);
+                host.Layout();
+            }
+            Assert.NotNull(image.Source);
+            Assert.Equal(new Size(96, 96), image.Bounds.Size);
+            var frame = Assert.IsType<Border>(image.Parent);
+            Assert.True(frame.ClipToBounds);
+            Assert.True(frame.CornerRadius.TopLeft >= image.Bounds.Width / 2);
+        }
+        finally
+        {
+            AsyncImageLoader.ImageLoader.AsyncImageLoader = previous;
+            cache.Delete(recursive: true);
+        }
+    }
+
+    [AvaloniaFact]
+    public void SingerAlbumsOpenAndReturnToTheBrowser()
+    {
+        using var host = new Host();
+        using var singer = host.Root.Singers.Create("1", "测试歌手");
+        singer.Albums.Add(new SingerAlbumItem(17, "山与海", "测试歌手", "", "首张专辑", 1));
+        host.Shell.Navigation.PushPage(singer);
+        var view = host.Check<MobileSingerView>(singer);
+        var tabs = view.FindControl<VelaSegmentedControl>("SingerTabs")!;
+        host.Tap(tabs.ContainerFromIndex(2)!);
+        Assert.True(singer.IsAlbumBrowserVisible);
+        host.Tap(Assert.Single(host.Visible<MobilePlaylistCard>()));
+        Assert.True(singer.IsAlbumDetailVisible);
+        Assert.Equal("山与海", singer.AlbumDetailTitle);
+        host.Tap(host.Visible<Button>().Single(button => button.Command == singer.BackToAlbumsCommand));
+        Assert.True(singer.IsAlbumBrowserVisible);
+    }
+
+    [AvaloniaFact]
+    public void SearchInputTabsAndClearUseTheRealModel()
+    {
+        using var host = new Host();
+        var home = Assert.Single(host.Visible<MobileDiscoverView>());
+        Assert.Null(home.FindControl<Button>("SmartSearch"));
+        Assert.Empty(home.GetVisualDescendants().OfType<TextBox>());
+        Assert.DoesNotContain(home.GetVisualDescendants().OfType<Button>(), b => b.Command == host.Shell.OpenSearchCommand);
+        var entry = Assert.IsType<Button>(Assert.Single(host.Visible<VelaBottomTabBar>()).TrailingOrbContent);
+        Assert.True(entry.IsEffectivelyVisible);
+        var position = entry.TranslatePoint(default, host.Window)!.Value;
+        Assert.True(position.X > host.Window.Width / 2 && position.Y > host.Window.Height / 2);
+        Assert.Same(host.Shell.OpenSearchCommand, entry.Command);
+        host.Tap(entry);
+        var search = host.Shell.Search;
+        var view = host.Check<MobileSearchView>(search);
+        var input = view.FindControl<TextBox>("Keyword")!;
+        host.Tap(input);
+        host.Window.KeyTextInput("山与海");
+        host.Layout();
+        Assert.Equal("山与海", search.SearchKeyword);
+        var submit = host.Visible<Button>().Single(button => button.Command == search.SearchCommand);
+        Assert.True(submit.IsEffectivelyEnabled);
+        host.Tap(view.FindControl<Button>("ClearSearch")!);
+        Assert.Empty(search.SearchKeyword);
+        Assert.False(submit.IsEffectivelyEnabled);
+        var tabs = view.FindControl<VelaSegmentedControl>("SearchTabs")!;
+        foreach (var type in new[] { SearchType.Playlist, SearchType.Album, SearchType.Singer, SearchType.Song })
+        {
+            host.Tap(tabs.ContainerFromIndex((int)type)!);
+            Assert.Equal(type, search.CurrentSearchType);
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task TappingAFilteredCollectionSongReplacesTheQueueWithMatchingTracks()
+    {
+        using var host = new Host();
+        using var probe = new PlaybackProbe();
+        var shell = host.Shell;
+        var songs = new[] { Track(1), probe.Song, Track(3) };
+        var card = new DiscoverTopCard { Title = "精选" };
+        card.Songs.AddRange([songs[0], new SongItem { Name = "其他", Hash = "hidden" }, songs[1], songs[2]]);
+        shell.Discover.OpenTopCardCommand.Execute(card);
+        var detail = host.Check<MobileCollectionDetailView>(shell.Discover);
+        host.Tap(detail.GetControl<Button>("Search"));
+        detail.GetControl<TextBox>("SongQuery").Text = "测试歌手";
+        host.Layout();
+        Assert.Equal(songs, detail.GetControl<MobileTrackList>("Tracks").Songs);
+        await TapSecondSongAsync(host, probe, songs);
+    }
+
+    [AvaloniaTheory]
+    [InlineData("search")]
+    [InlineData("daily")]
+    [InlineData("cloud")]
+    public async Task TappingSecondSongReplacesPreviousQueueWithTheFullList(string page)
+    {
+        using var host = new Host();
+        using var probe = new PlaybackProbe();
+        var shell = host.Shell;
+        var songs = new[] { Track(1), probe.Song, Track(3) };
+        switch (page)
+        {
+            case "search":
+                shell.Search.Songs.AddRange(songs);
+                shell.OpenSearchCommand.Execute(null);
+                break;
+            case "daily":
+                shell.DailyRecommend.Songs.AddRange(songs);
+                shell.OpenDailyRecommendCommand.Execute(null);
+                break;
+            case "cloud":
+                shell.Profile.IsLoggedIn = true;
+                shell.Profile.OpenCloudCommand.Execute(null);
+                host.Layout();
+                shell.Profile.Cloud.Songs.AddRange(songs);
+                break;
+        }
+        host.Layout();
+        await TapSecondSongAsync(host, probe, songs);
+    }
+
+    [AvaloniaFact]
+    public async Task ShuffleStartsWithTheTappedSongAndLeavesSearchResultsInOrder()
+    {
+        using var host = new Host();
+        using var probe = new PlaybackProbe();
+        var shell = host.Shell;
+        shell.Player.ApplyPlayMode(PlayMode.Shuffle, saveSettings: false);
+        var first = Track(1);
+        shell.Search.Songs.AddRange([first, probe.Song]);
+        shell.OpenSearchCommand.Execute(null);
+        host.Layout();
+        await TapSecondSongAsync(host, probe, [probe.Song, first]);
+        Assert.Equal([first, probe.Song], shell.Search.Songs);
+    }
+
+    private static Task TapSecondSongAsync(Host host, PlaybackProbe probe, SongItem[] expectedQueue)
+    {
+        var player = host.Shell.Player;
+        player.PlaybackQueue.Add(Track(99));
+        var row = host.Visible<MobileSongRow>().ElementAt(1);
+        Assert.Same(probe.Song, row.DataContext);
+        var play = Assert.Single(row.GetVisualDescendants().OfType<Button>(),
+            b => AutomationProperties.GetName(b) == probe.Song.DisplayTitle);
+        return probe.AssertSelectionAsync(player, expectedQueue, play, host.Tap);
+    }
+
+    [AvaloniaFact]
+    public void SongRowQueuesNextAndOpensTheActionSheetForThatSong()
+    {
+        using var host = new Host();
+        var song = Track(1);
+        var shell = host.Shell;
+        shell.Search.Songs.Add(song);
+        shell.OpenSearchCommand.Execute(null);
+        host.Layout();
+        var row = Assert.Single(host.Visible<MobileSongRow>());
+        Assert.True(row.Bounds.Height >= 56);
+        Assert.Contains(row.GetVisualDescendants().OfType<Button>(), b => AutomationProperties.GetName(b) == song.DisplayTitle);
+        var swipe = Assert.Single(host.Visible<VelaSwipeActionItem>());
+        var start = swipe.TranslatePoint(new Point(110, 32), host.Window)!.Value;
+        host.Window.MouseDown(start, MouseButton.Left);
+        host.Window.MouseMove(start + new Point(46, 0), RawInputModifiers.LeftMouseButton);
+        host.Window.MouseMove(start + new Point(130, 0), RawInputModifiers.LeftMouseButton);
+        host.Window.MouseUp(start + new Point(130, 0), MouseButton.Left);
+        host.Layout();
+        var next = swipe.GetVisualDescendants().OfType<Button>().Single(button => button.Content as string == "下一首播放");
+        host.Tap(next);
+        Assert.Same(song, Assert.Single(shell.Player.DisplayPlaybackQueue));
+        var actions = host.Visible<Button>().Single(button => button.Command == shell.ShowSongActionsCommand);
+        Assert.Same(song, actions.CommandParameter);
+        Assert.Equal(new Size(44, 44), actions.Bounds.Size);
+        host.Tap(actions);
+        var sheet = Assert.Single(host.Visible<VelaActionSheet>());
+        Assert.Contains(sheet.Items, item => item.Title == "加入我喜欢");
+    }
+
+    [AvaloniaFact]
+    public void LoginTabsAndCodeCountdownFollowTheModel()
+    {
+        using var host = new Host();
+        host.Shell.Profile.OpenLoginCommand.Execute(null);
+        var login = host.Shell.Profile.Login;
+        var view = host.Check<MobileLoginView>(login);
+        var tabs = view.FindControl<VelaSegmentedControl>("LoginModes")!;
+        Assert.Equal(1, tabs.SelectedIndex);
+        host.Tap(tabs.ContainerFromIndex(0)!);
+        Assert.True(login.IsQrLoginSelected);
+        Assert.Contains(host.Visible<Button>(), button => button.Command == login.RefreshQrCodeCommand);
+        host.Tap(tabs.ContainerFromIndex(1)!);
+        Assert.False(login.IsQrLoginSelected);
+        host.Tap(view.FindControl<TextBox>("Phone")!);
+        host.Window.KeyTextInput("13800000000");
+        login.Countdown = 28;
+        host.Layout();
+        Assert.Equal("13800000000", login.Mobile);
+        var send = host.Visible<Button>().Single(button => button.Command == login.SendCodeCommand);
+        Assert.Equal("28s", send.Content);
+        Assert.False(send.IsEffectivelyEnabled);
+        login.Countdown = 0;
+        host.Layout();
+        Assert.True(send.IsEffectivelyEnabled);
+    }
+
+    [AvaloniaFact]
+    public void TagCardsUseTwoColumnsAndPageWithinTheCurrentTag()
+    {
+        using var host = new Host();
+        var tags = host.Root.Tags.Create();
+        tags.Playlists.AddRange(Enumerable.Range(1, 14).Select(index =>
+            new DiscoverPlaylist { Name = $"歌单 {index}", GlobalId = index.ToString(), PlayCount = 27000 }));
+        tags.Playlists[0].Name = "足够长的主题歌单名称在双列网格中可以显示两行";
+        host.Shell.Navigation.PushPage(tags);
+        var view = host.Check<MobileDiscoverTagView>(tags);
+        var cards = host.Visible<MobilePlaylistCard>().ToList();
+        Assert.Equal(10, cards.Count);
+        Assert.Same(tags.OpenPlaylistCommand, cards[0].Command);
+        var origins = cards.Select(card => card.TranslatePoint(default, view)!.Value).ToArray();
+        Assert.Equal(origins[0].Y, origins[1].Y);
+        Assert.True(origins[1].X >= origins[0].X + cards[0].Bounds.Width);
+        Assert.True(origins[2].Y >= origins[0].Y + cards[0].Bounds.Height);
+        Assert.InRange(cards[0].Bounds.Width, 150, 186);
+        var artwork = cards[0].FindControl<Border>("ArtworkFrame")!;
+        Assert.Equal(cards[0].Bounds.Width, artwork.Bounds.Width);
+        Assert.Equal(artwork.Bounds.Width, artwork.Bounds.Height);
+        var labels = cards[0].GetVisualDescendants().OfType<TextBlock>().ToList();
+        var title = Assert.Single(labels, label => label.Text == tags.Playlists[0].Name);
+        var caption = Assert.Single(labels, label => label.Text == cards[0].Subtitle);
+        Assert.Equal(2, title.MaxLines);
+        Assert.True(title.Bounds.Height > caption.Bounds.Height);
+        Assert.True(caption.TranslatePoint(new Point(0, caption.Bounds.Height), cards[0])!.Value.Y <= cards[0].Bounds.Height);
+        var more = view.FindControl<Button>("More")!;
+        view.FindControl<ScrollViewer>("Browse")!.ScrollToEnd();
+        host.Layout();
+        host.Tap(more);
+        Assert.Equal(14, host.Visible<MobilePlaylistCard>().Count());
+        Assert.False(more.IsVisible);
+        tags.Playlists.Clear();
+        host.Layout();
+        Assert.Empty(host.Visible<MobilePlaylistCard>());
+    }
+
+    [AvaloniaFact]
+    public void RankedSongsAreVirtualizedAndNumbered()
+    {
+        using var host = new Host();
+        var rank = host.Shell.Rank;
+        rank.SelectedRank = new RankItem { Name = "热歌榜" };
+        rank.IsShowingSongs = true;
+        rank.SelectedRankSongs.AddRange(Enumerable.Range(1, 500).Select(Track));
+        host.Shell.Navigation.PushPage(rank);
+        host.Check<MobileCollectionDetailView>(rank);
+        var rows = host.Visible<MobileSongRow>().ToList();
+        Assert.InRange(rows.Count, 3, 45);
+        for (var i = 0; i < 3; i++)
+        {
+            var number = rows[i].FindControl<TextBlock>("Rank")!;
+            Assert.True(number.IsVisible);
+            Assert.Equal((i + 1).ToString(), number.Text);
+            Assert.Contains("playing", number.Classes);
+        }
+        var scroller = rows[0].FindAncestorOfType<ScrollViewer>()!;
+        scroller.ScrollToEnd();
+        host.Layout();
+        var last = host.Visible<MobileSongRow>().Single(row => ReferenceEquals(row.DataContext, rank.SelectedRankSongs[^1]));
+        Assert.Equal("500", last.FindControl<TextBlock>("Rank")!.Text);
+    }
+
+    [AvaloniaFact]
+    public void RankFilterKeepsPaginationAttachedToTheCompleteSource()
+    {
+        using var host = new Host();
+        var rank = host.Shell.Rank;
+        host.Shell.Navigation.PushPage(rank);
+        rank.SelectedRank = new RankItem { Name = "热榜" };
+        rank.IsShowingSongs = true;
+        rank.SelectedRankSongs.AddRange(Enumerable.Range(1, 100).Select(Track));
+        var detail = host.Check<MobileCollectionDetailView>(rank);
+        var tracks = detail.GetControl<MobileTrackList>("Tracks");
+        var more = Assert.Single(host.Visible<Button>(), button => button.Command == rank.LoadMoreCommand);
+        host.Tap(detail.GetControl<Button>("Search"));
+        detail.GetControl<TextBox>("SongQuery").Text = "第 1 首";
+        host.Layout();
+        Assert.Single(tracks.Songs!);
+        Assert.True(more.IsEffectivelyVisible);
+        rank.SelectedRankSongs.Add(Track(1));
+        host.Layout();
+        Assert.Equal(2, tracks.Songs!.Count);
+        Assert.False(more.IsEffectivelyVisible);
+    }
+
+    [AvaloniaFact]
+    public void LibraryKeepsLikedSeparateFromCreatedAndCollected()
+    {
+        using var host = new Host();
+        var shell = host.Shell;
+        var created = new PlaylistItem { Name = "自建", Type = PlaylistType.Online };
+        var collected = new PlaylistItem { Name = "收藏", Type = PlaylistType.Online, UserPlaylistType = 1 };
+        var liked = new PlaylistItem { Name = "我喜欢", IsLikePlaylist = true };
+        shell.Library.Items.AddRange([created, collected, liked]);
+        shell.SelectedTabIndex = 2;
+        var view = host.Check<MobileLibraryView>(shell.Library);
+        Assert.Same(liked, view.FindControl<Button>("Liked")!.CommandParameter);
+        var list = view.FindControl<ItemsControl>("Playlists")!;
+        Assert.Same(created, Assert.Single(list.Items));
+        host.Tap(view.FindControl<VelaSegmentedControl>("LibraryTabs")!.ContainerFromIndex(1)!);
+        Assert.Same(collected, Assert.Single(list.Items));
+        shell.Library.Items.Remove(collected);
+        Assert.Empty(list.Items);
+    }
+
+    [AvaloniaFact]
+    public void LibraryUsesCoverGridCompactRowsAndLiveSourceShortcuts()
+    {
+        using var host = new Host();
+        var shell = host.Shell;
+        var liked = new PlaylistItem { Name = "喜欢", IsLikePlaylist = true, Count = 12 };
+        shell.Library.Items.AddRange([liked, new PlaylistItem { Name = "自建", Type = PlaylistType.Online, Count = 3 }]);
+        shell.SelectedTabIndex = 2;
+        var page = host.Check<MobileLibraryView>(shell.Library);
+        Button Named(string name) => Assert.Single(host.Visible<Button>(), b => AutomationProperties.GetName(b) == name);
+        Assert.Same(shell.Library.ImportExternalPlaylistCommand, Named("导入歌单").Command);
+        shell.Library.IsImportingExternalPlaylist = true;
+        Assert.False(Named("导入歌单").IsEffectivelyEnabled);
+        Assert.Same(shell.Library.ShowCreatePlaylistDialogCommand, Named("新建歌单").Command);
+        Assert.Same(shell.Profile.OpenLocalMusicCommand, Named("本地与 Jellyfin").Command);
+        Assert.Same(shell.Profile.OpenCloudCommand, Named("我的云盘").Command);
+        Assert.Equal(56, Named("我的云盘").Bounds.Height);
+        Assert.Equal(44, Named("播放我喜欢的音乐").Bounds.Width);
+        liked.Count = 19;
+        Assert.Equal("19 首歌曲", page.GetControl<TextBlock>("LikedCount").Text);
+        var cards = page.GetControl<ItemsControl>("Playlists");
+        Assert.Equal(2, Assert.IsType<Avalonia.Controls.Primitives.UniformGrid>(cards.ItemsPanelRoot).Columns);
+        Assert.Contains(host.Visible<TextBlock>(), t => t.Text == "3 首");
+        host.Tap(Named("切换视图"));
+        Assert.IsType<VirtualizingStackPanel>(cards.ItemsPanelRoot);
+        Assert.Equal("3 首歌曲", Assert.Single(host.Visible<MobileMediaInfo>()).Subtitle);
+        host.Tap(Named("切换视图"));
+        Assert.Equal(2, Assert.IsType<Avalonia.Controls.Primitives.UniformGrid>(cards.ItemsPanelRoot).Columns);
+        shell.Library.Items.Clear();
+        host.Layout();
+        Assert.Same(shell.Profile.OpenLoginCommand, Assert.Single(host.Visible<Button>(), b => b.Content is "登录同步歌单").Command);
+        shell.Profile.IsLoggedIn = true;
+        host.Layout();
+        Assert.Same(shell.Library.ShowCreatePlaylistDialogCommand, Assert.Single(host.Visible<Button>(), b => b.Content is "新建歌单").Command);
+        host.Tap(page.GetControl<VelaSegmentedControl>("LibraryTabs").ContainerFromIndex(1)!);
+        host.Tap(Assert.Single(host.Visible<Button>(), b => b.Content is "去发现好歌"));
+        Assert.Equal(0, shell.SelectedTabIndex);
+    }
+
+    [AvaloniaFact]
+    public void ImmersiveActionsFilterTheLiveSourceAndShuffleWithoutReorderingIt()
+    {
+        using var host = new Host();
+        var card = new DiscoverTopCard { Title = "精选" };
+        var songs = Enumerable.Range(1, 12).Select(Track).ToArray();
+        songs[0].Singer = "Echo";
+        songs[1].AlbumName = "Ocean";
+        card.Songs.AddRange(songs);
+        host.Shell.Discover.OpenTopCardCommand.Execute(card);
+        var detail = host.Check<MobileCollectionDetailView>(host.Shell.Discover);
+        var query = detail.GetControl<TextBox>("SongQuery");
+        var tracks = detail.GetControl<MobileTrackList>("Tracks");
+        Assert.Equal(new Size(112, 112), detail.GetControl<Border>("HeroCover").Bounds.Size);
+        var pills = host.Visible<Button>().Where(b => b.Classes.Contains("pill")).ToArray();
+        Assert.Equal(2, pills.Length);
+        Assert.All(pills, pill => Assert.Equal(38, pill.Bounds.Height));
+        Assert.InRange(Math.Abs(pills[0].Bounds.Width - pills[1].Bounds.Width), 0, 1);
+        Assert.Equal(393, detail.GetControl<MobileTrackList>("Tracks").GetControl<ScrollViewer>("Scroller").Viewport.Width);
+        var row = host.Visible<MobileSongRow>().First();
+        Assert.Equal(new Size(46, 46), Assert.Single(row.GetVisualDescendants().OfType<Image>()).Bounds.Size);
+        host.Tap(detail.GetControl<Button>("Search"));
+        Assert.True(query.IsVisible);
+        foreach (var (text, index) in new[] { ("echo", 0), ("Ocean", 1), ("第 3 首", 2) })
+        {
+            query.Text = text;
+            host.Layout();
+            Assert.Same(songs[index], Assert.Single(tracks.Songs!));
+        }
+        host.Tap(detail.GetControl<Button>("Search"));
+        Assert.False(query.IsVisible);
+        Assert.Equal(songs, tracks.Songs);
+        host.Tap(detail.GetControl<Button>("Shuffle"));
+        var queue = host.Shell.Player.DisplayPlaybackQueue;
+        Assert.Equal(songs.OrderBy(song => song.Hash), queue.OrderBy(song => song.Hash));
+        Assert.Equal(songs, host.Shell.Discover.SelectedDetailSongs);
+        host.Tap(detail.GetControl<Button>("More"));
+        Assert.Contains(Assert.Single(host.Visible<VelaActionSheet>()).Items, item => item.Title == "批量管理");
+    }
+
+    private static SongItem Track(int index) => new()
+    {
+        Name = $"测试歌手 - 第 {index} 首歌", Singer = "测试歌手", AlbumName = "山与海", AlbumId = "17", Hash = $"hash{index}"
+    };
+
+    private sealed class Host : IDisposable, ILogSink
+    {
+        private readonly ILogSink? _previous = Logger.Sink;
+        private readonly List<string> _errors = [];
+        private readonly bool _traceLayout;
+        public List<Control> LayoutEvents { get; } = [];
+        private readonly MobileTestApp _app = Assert.IsType<MobileTestApp>(Application.Current);
+        public MobileAppRoot Root => _app.EnsureRootInitialized();
+        public MobileShellViewModel Shell => Root.ShellViewModel;
+        public Window Window { get; } = new() { Width = 393, Height = 852 };
+
+        public Host(bool traceLayout = false)
+        {
+            _traceLayout = traceLayout;
+            Logger.Sink = this;
+            Window.Content = _app.CreateMainView();
+            Window.Show();
+            Layout();
+        }
+
+        public bool IsEnabled(LogEventLevel level, string area) =>
+            area == LogArea.Binding && level >= LogEventLevel.Warning || _traceLayout && area == LogArea.Layout;
+
+        public void Log(LogEventLevel level, string area, object? source, string messageTemplate) =>
+            Log(level, area, source, messageTemplate, []);
+
+        public void Log(LogEventLevel level, string area, object? source, string messageTemplate, params object?[] values)
+        {
+            if (area == LogArea.Layout && source is VelaNavigationBar or ScrollViewer)
+                LayoutEvents.Add((Control)source);
+            else if (area == LogArea.Binding && IsEnabled(level, area))
+                _errors.Add($"{source} {messageTemplate} {string.Join(" ", values)}");
+        }
+
+        public IEnumerable<T> Visible<T>() where T : Control =>
+            Window.GetVisualDescendants().OfType<T>().Where(control => control.IsEffectivelyVisible);
+
+        public void Push<T>(PageViewModelBase model) where T : Control
+        {
+            Shell.Navigation.PushPage(model);
+            Check<T>(model);
+            Assert.True(Shell.Navigation.PopPage());
+        }
+
+        public T Check<T>(object model) where T : Control
+        {
+            Layout();
+            var view = Assert.Single(Visible<T>());
+            Assert.Same(model, view.DataContext);
+            Assert.InRange(view.Bounds.Width, 390, 393);
+            Assert.InRange(view.Bounds.Height, 600, 852);
+            using var frame = Window.CaptureRenderedFrame();
+            Assert.Equal(new PixelSize(393, 852), frame!.PixelSize);
+            return view;
+        }
+
+        public void Tap(Control target)
+        {
+            var center = target.TranslatePoint(new Point(target.Bounds.Width / 2, target.Bounds.Height / 2), Window)!.Value;
+            Assert.True(Window.Bounds.Contains(center), $"{target} center {center} outside viewport");
+            Window.MouseDown(center, MouseButton.Left);
+            Window.MouseUp(center, MouseButton.Left);
+            Layout();
+        }
+
+        public void Layout()
+        {
+            Dispatcher.UIThread.RunJobs();
+            Window.UpdateLayout();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick();
+        }
+
+        public void Dispose()
+        {
+            Logger.Sink = _previous;
+            Window.Close();
+            _app.Shutdown();
+            Assert.True(_errors.Count == 0, string.Join(Environment.NewLine, _errors));
+        }
+    }
+}

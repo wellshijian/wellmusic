@@ -1,6 +1,5 @@
 <UserControl xmlns="https://github.com/avaloniaui"
-             xmlns:vela="using:Vela.Avalonia.Controls"
-             xmlns:kc="clr-namespace:KugouAvaloniaPlayer.Controls" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:vm="using:KugouAvaloniaPlayer.ViewModels" xmlns:localControls="using:KugouAvaloniaPlayer.Controls" xmlns:models="clr-namespace:KugouAvaloniaPlayer.Models" x:Class="KugouAvaloniaPlayer.Views.Settings.GeneralSection" x:Name="UserRoot" x:DataType="vm:SettingViewModel">
+             xmlns:kc="clr-namespace:KugouAvaloniaPlayer.Controls" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:vm="using:KugouAvaloniaPlayer.ViewModels" xmlns:localControls="using:KugouAvaloniaPlayer.Controls" xmlns:models="using:KugouAvaloniaPlayer.Models" x:Class="KugouAvaloniaPlayer.Views.Settings.GeneralSection" x:Name="UserRoot" x:DataType="vm:SettingViewModel">
     <StackPanel>
         <TextBlock Classes="GroupHeader" Text="窗口" />
         <localControls:SettingsCard>
@@ -9,20 +8,20 @@
                     <TextBlock Classes="RowTitle" Text="关闭窗口时" />
                     <TextBlock Classes="RowHint" Text="点击窗口关闭按钮后的行为。" />
                 </StackPanel>
-                <vela:VelaSelect Size="Small" Grid.Column="1" ItemsSource="{Binding AvailableCloseBehaviors}" SelectedItem="{Binding SelectedCloseBehavior}">
-                    <vela:VelaSelect.ItemTemplate>
+                <ComboBox Classes="sm" Grid.Column="1" ItemsSource="{Binding AvailableCloseBehaviors}" SelectedItem="{Binding SelectedCloseBehavior}">
+                    <ComboBox.ItemTemplate>
                         <DataTemplate DataType="models:CloseBehavior">
                             <TextBlock Text="{Binding Converter={StaticResource CloseBehaviorConverter}}" TextWrapping="Wrap" />
                         </DataTemplate>
-                    </vela:VelaSelect.ItemTemplate>
-                </vela:VelaSelect>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
             </localControls:SettingsRow>
             <localControls:SettingsRow ColumnDefinitions="*,Auto" IsVisible="{Binding IsLinuxWindowDecorationToggleVisible}">
                 <StackPanel>
                     <TextBlock Classes="RowTitle" Text="系统标题栏" />
                     <TextBlock Classes="RowHint" Text="改善 Linux 下的窗口拖动与缩放兼容性。" />
                 </StackPanel>
-                <vela:VelaSwitch Grid.Column="1" IsChecked="{Binding LinuxUseFullWindowDecorations, Mode=TwoWay}" />
+                <ToggleSwitch Grid.Column="1" IsChecked="{Binding LinuxUseFullWindowDecorations, Mode=TwoWay}" />
             </localControls:SettingsRow>
         </localControls:SettingsCard>
 
@@ -54,5 +53,73 @@
                 </Button>
             </localControls:SettingsRow>
         </localControls:SettingsCard>
+
+        <!-- 半隐藏实验室入口：在「关于」连续点击版本号 5 次解锁 -->
+        <StackPanel IsVisible="{Binding IsCustomDailyLabVisible}">
+            <Grid Classes="GroupHeader" ColumnDefinitions="*,Auto">
+                <TextBlock Classes="GroupHeader" Text="实验室 · 自定义每日推荐" />
+                <Button Grid.Column="1" Classes="Basic" Command="{Binding HideCustomDailyLabCommand}" ToolTip.Tip="隐藏此卡片（已启用的订阅源会继续生效）">
+                    <TextBlock Text="隐藏入口" FontSize="12" />
+                </Button>
+            </Grid>
+            <localControls:SettingsCard>
+                <localControls:SettingsRow ColumnDefinitions="*,Auto">
+                    <StackPanel>
+                        <TextBlock Classes="RowTitle" Text="自定义每日推荐源" />
+                        <TextBlock Classes="RowHint" Text="从自建聚合服务拉取 YTMusic / 网易云 / QQ 音乐日推，失败时自动回退酷狗原生。" />
+                    </StackPanel>
+                    <ToggleSwitch Grid.Column="1" IsChecked="{Binding CustomDailyRecommendEnabled, Mode=TwoWay}" />
+                </localControls:SettingsRow>
+                <localControls:SettingsRow ColumnDefinitions="*,Auto" IsVisible="{Binding CustomDailyRecommendEnabled}">
+                    <StackPanel>
+                        <TextBlock Classes="RowTitle" Text="订阅链接" />
+                        <TextBlock Classes="RowHint" Text="粘贴服务端生成的专属单链接（如 http://host:8765/sub/.../all.json），无需 Token。" />
+                    </StackPanel>
+                    <TextBox Grid.Column="1"
+                             Width="320"
+                             PlaceholderText="http://host:8765/sub/.../all.json"
+                             Text="{Binding CustomDailyRecommendUrl, Mode=TwoWay}" />
+                </localControls:SettingsRow>
+                <localControls:SettingsRow ColumnDefinitions="*,Auto" IsVisible="{Binding CustomDailyRecommendEnabled}">
+                    <StackPanel>
+                        <TextBlock Classes="RowTitle" Text="默认来源" />
+                        <TextBlock Classes="RowHint" Text="开启后也可在每日推荐页面顶部随时切换来源。" />
+                    </StackPanel>
+                    <ComboBox Classes="sm"
+                              Grid.Column="1"
+                              ItemsSource="{Binding AvailableCustomDailyRecommendSources}"
+                              SelectedItem="{Binding SelectedCustomDailyRecommendSource, Mode=TwoWay}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate DataType="models:DailyRecommendSourceOption">
+                                <TextBlock Text="{Binding DisplayName}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </localControls:SettingsRow>
+                <localControls:SettingsRow ColumnDefinitions="*,Auto" IsVisible="{Binding CustomDailyRecommendEnabled}">
+                    <StackPanel>
+                        <TextBlock Classes="RowTitle" Text="保存与连通性测试" />
+                        <TextBlock Classes="RowHint"
+                                   Text="{Binding CustomDailyRecommendStatus}"
+                                   IsVisible="{Binding HasCustomDailyRecommendStatus}"
+                                   TextWrapping="Wrap" />
+                        <TextBlock Classes="RowHint"
+                                   Text="保存后立即刷新每日推荐列表。"
+                                   IsVisible="{Binding !HasCustomDailyRecommendStatus}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
+                        <Button Classes="Basic"
+                                IsEnabled="{Binding !IsTestingCustomDailyRecommend}"
+                                Command="{Binding TestCustomDailyRecommendCommand}">
+                            <TextBlock Text="测试连接" />
+                        </Button>
+                        <Button Classes="Basic"
+                                Command="{Binding SaveCustomDailyRecommendSettingsCommand}">
+                            <TextBlock Text="保存并应用" />
+                        </Button>
+                    </StackPanel>
+                </localControls:SettingsRow>
+            </localControls:SettingsCard>
+        </StackPanel>
     </StackPanel>
 </UserControl>
