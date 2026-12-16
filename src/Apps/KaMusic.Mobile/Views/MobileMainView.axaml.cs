@@ -7,7 +7,7 @@ using Avalonia.VisualTree;
 using KaMusic.Mobile.Services;
 using KaMusic.Mobile.ViewModels;
 using KaMusic.Mobile.Views.Player;
-using KugouAvaloniaPlayer.Converters;
+using KugouAvaloniaPlayer.Services;
 using Vela.Avalonia.Controls;
 
 namespace KaMusic.Mobile.Views;
@@ -56,7 +56,7 @@ public partial class MobileMainView : UserControl
 
     public MobileShellViewModel Shell => (MobileShellViewModel)DataContext!;
     public Image TrackCover => CoverLoader;
-    public static FuncValueConverter<string?, string?> PlaybackCover { get; } = new(LocalImageSourceHelper.ForPlayback);
+    public static FuncValueConverter<string?, string?> PlaybackCover { get; } = new(BoundedDiskCachedWebImageLoader.ForPlaybackCover);
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
@@ -72,6 +72,7 @@ public partial class MobileMainView : UserControl
         shell.PropertyChanged += OnShellChanged;
         shell.Navigation.AttachStack(MainNavStack);
         ActivateTab(shell);
+        shell.OnMainViewAttached();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -110,10 +111,7 @@ public partial class MobileMainView : UserControl
     private void OnShellChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(Shell.SelectedTabIndex) && _attached is { } shell)
-        {
             ActivateTab(shell);
-            (Application.Current as MobileApp)?.SyncSystemBars();
-        }
         else if (e.PropertyName == nameof(Shell.HasActiveTrack))
             UpdateChromeInsets();
         else if (e.PropertyName == nameof(Shell.IsNowPlayingExpanded))

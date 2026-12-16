@@ -6,7 +6,18 @@ namespace SimpleAudio;
 
 public partial class SimpleAudioPlayer : IDisposable
 {
+    /// <summary>Called for non-HTTP sources without a filesystem path. Return a fresh seekable stream
+    /// owned by the player, or null for unsupported sources. Configure once before playback.</summary>
+    public static Func<string, Stream?>? CustomSourceOpener { get; set; }
+
     public string? LastErrorDetail { get; private set; }
+
+    public RemoteAudioFailureKind ActiveRemoteFailureKind =>
+        _state.Playback?.RemoteStatus?.FailureKind ?? RemoteAudioFailureKind.None;
+
+    public bool IsActiveRemoteUrlExpired => ActiveRemoteFailureKind == RemoteAudioFailureKind.UrlExpiredOrForbidden;
+
+    public bool IsActiveRemoteSourceFailed => ActiveRemoteFailureKind != RemoteAudioFailureKind.None;
 
     public bool Load(string url)
     {
@@ -51,7 +62,8 @@ public partial class SimpleAudioPlayer : IDisposable
                     _state.ChannelMode);
             },
             reloadableSourcePath: reloadablePath,
-            pendingAbortable: pendingAbortable);
+            pendingAbortable: pendingAbortable,
+            remoteStatus: inputStream as IRemoteAudioStreamStatus ?? owner as IRemoteAudioStreamStatus);
 
         if (!openerInvoked)
         {
@@ -108,7 +120,8 @@ public partial class SimpleAudioPlayer : IDisposable
         string sourceDescription,
         Func<BassFlags, int, OpenedBassStream> openSourceStream,
         string? reloadableSourcePath = null,
-        IAbortableStreamSource? pendingAbortable = null)
+        IAbortableStreamSource? pendingAbortable = null,
+        IRemoteAudioStreamStatus? remoteStatus = null)
     {
         Stop();
         LastErrorDetail = null;
@@ -172,6 +185,7 @@ public partial class SimpleAudioPlayer : IDisposable
                     {
                         var (sourceStream, owner) = opened.Detach();
                         Stream = tempoStream;
+                        _state.Playback = new StreamPlayback(tempoStream, generation, remoteStatus);
                         SourceStream = sourceStream;
                         StreamSourceOwner = owner;
                         _state.SourceChannelLayout = opened.SourceLayout;
@@ -221,12 +235,12 @@ public partial class SimpleAudioPlayer : IDisposable
 
         SyncProcedure endSync = EndSync;
         EndSyncProc = endSync;
-        Bass.ChannelSetSync(createdStream, SyncFlags.End, 0, endSync, IntPtr.Zero);
+        Bass.ChannelSetSync(createdStream, SyncFlags.End, 0, endSync, generation);
 
         // 监听输出设备失效（如蓝牙断开、系统休眠唤醒或 CoreAudio/WASAPI 重置），在独立线程自动恢复播放设备。
         SyncProcedure deviceFailSync = DeviceFailSync;
         DeviceFailSyncProc = deviceFailSync;
-        Bass.ChannelSetSync(createdStream, SyncFlags.Stop | SyncFlags.Thread, 0, deviceFailSync, IntPtr.Zero);
+        Bass.ChannelSetSync(createdStream, SyncFlags.Stop | SyncFlags.Thread, 0, deviceFailSync, generation);
 
         lock (_state.EffectsGate)
         {
@@ -254,14 +268,15 @@ public partial class SimpleAudioPlayer : IDisposable
     // 切换设备或声道策略后，仅当当前在播多声道曲目且目标布局变化时无缝重载并恢复进度。
     private bool TryReloadCurrentSourceForChannelAdaptation()
     {
-        if (Stream == 0 || _state.SourceChannelCount <= 2)
+        if (_state.Playback is not { Ended: 0 } || _state.SourceChannelCount <= 2)
             return false;
 
         var reloadSource = _state.ReloadableSourcePath;
         if (string.IsNullOrWhiteSpace(reloadSource))
             return false;
 
-        if (!File.Exists(reloadSource) && !RemoteAudioCache.TryGetCachedFilePath(reloadSource, out reloadSource))
+        if ((CustomSourceOpener == null || RemoteAudioCache.IsHttpUrl(reloadSource)) &&
+            !RemoteAudioCache.TryGetCachedFilePath(reloadSource, out reloadSource))
             return false;
 
         var newSpeakers = GetCurrentOutputDeviceSpeakerCount();
@@ -291,13 +306,16 @@ public partial class SimpleAudioPlayer : IDisposable
 
     public bool Play()
     {
-        var stream = Stream;
-        if (stream == 0)
+        var playback = _state.Playback;
+        if (playback == null)
         {
             return false;
         }
 
-        if (Bass.ChannelPlay(stream))
+        // 显式播放允许重播，设备恢复不能隐式重播。
+        Interlocked.Exchange(ref playback.Ended, 0);
+        playback.PlaybackRequested = true;
+        if (Bass.ChannelPlay(playback.Channel))
         {
             return true;
         }
@@ -305,7 +323,7 @@ public partial class SimpleAudioPlayer : IDisposable
         var error = Bass.LastError;
         if (error is Errors.Start or Errors.Device or Errors.Init or Errors.NotPlaying or Errors.Driver)
         {
-            if (TryRecoverPlayback(resumePlayback: true))
+            if (TryRecoverPlayback(playback, resumePlayback: true))
             {
                 return true;
             }
@@ -319,14 +337,49 @@ public partial class SimpleAudioPlayer : IDisposable
     }
 
     // 输出设备失效或音频线程短暂停滞时，尝试重启/重新绑定输出设备并恢复播放。
-    public bool TryRecoverPlayback(bool resumePlayback = true)
+    public bool TryRecoverPlayback(bool resumePlayback = true) =>
+        TryRecoverPlayback(_state.Playback, resumePlayback);
+
+    internal bool TryRecoverActivePlayback() =>
+        TryRecoverPlayback(_state.Playback, resumePlayback: true, automatic: true);
+
+    private bool TryRecoverPlayback(StreamPlayback? playback, bool resumePlayback, bool automatic = false)
     {
         lock (BassDeviceGate)
         {
-            var stream = Stream;
-            if (stream == 0)
+            if (playback == null || playback != _state.Playback || !playback.CanRecover(automatic))
             {
                 return false;
+            }
+
+            var stream = playback.Channel;
+            bool Resume()
+            {
+                // 初始化设备期间也可能收到 EndSync。已停在结尾时，回调可能尚在排队。
+                if (Bass.ChannelIsActive(stream) == PlaybackState.Stopped)
+                {
+                    var length = Bass.ChannelGetLength(stream);
+                    if (length > 0 && Bass.ChannelGetPosition(stream) >= length)
+                        return false;
+                }
+
+                if (!playback.CanRecover(automatic) || !Bass.ChannelPlay(stream))
+                    return false;
+
+                // 回调与 ChannelPlay 可并发，不能让这次调用覆盖刚刚发生的曲终或暂停。
+                if (Volatile.Read(ref playback.Ended) != 0)
+                {
+                    Bass.ChannelStop(stream);
+                    return false;
+                }
+                if (!automatic)
+                    playback.PlaybackRequested = true;
+                else if (!playback.PlaybackRequested)
+                {
+                    Bass.ChannelPause(stream);
+                    return false;
+                }
+                return true;
             }
 
             var currentDevice = Bass.ChannelGetDevice(stream);
@@ -336,10 +389,13 @@ public partial class SimpleAudioPlayer : IDisposable
                 Bass.Start();
             }
 
-            if (resumePlayback && Bass.ChannelPlay(stream))
+            if (resumePlayback && Resume())
             {
                 return true;
             }
+
+            if (!playback.CanRecover(automatic))
+                return false;
 
             if (!TryInitializeOutputDevice(_preferredOutputDeviceId, out var actualDeviceId))
             {
@@ -359,15 +415,16 @@ public partial class SimpleAudioPlayer : IDisposable
             Bass.Start();
             UpdateActualVolume();
 
-            return !resumePlayback || Bass.ChannelPlay(stream);
+            return !resumePlayback || Resume();
         }
     }
 
     public void Pause()
     {
-        if (Stream != 0 && IsPlaying)
+        if (_state.Playback is { } playback)
         {
-            Bass.ChannelPause(Stream);
+            playback.PlaybackRequested = false;
+            Bass.ChannelPause(playback.Channel);
         }
     }
 
@@ -385,6 +442,7 @@ public partial class SimpleAudioPlayer : IDisposable
 
             stream = Stream;
             sourceStream = SourceStream;
+            _state.Playback = null;
             Stream = 0;
             SourceStream = 0;
             streamSourceOwner = StreamSourceOwner;
@@ -550,33 +608,41 @@ public partial class SimpleAudioPlayer : IDisposable
 
     public void SetPosition(TimeSpan time)
     {
-        var stream = Stream;
-        if (stream == 0)
+        var playback = _state.Playback;
+        if (playback == null)
         {
             return;
         }
 
-        var positionBytes = Bass.ChannelSeconds2Bytes(stream, time.TotalSeconds);
+        var positionBytes = Bass.ChannelSeconds2Bytes(playback.Channel, time.TotalSeconds);
         if (positionBytes >= 0)
         {
-            Bass.ChannelSetPosition(stream, positionBytes);
+            Seek(playback, positionBytes);
         }
     }
 
     public void SetPosition(double percentage)
     {
-        var stream = Stream;
-        if (stream == 0)
+        var playback = _state.Playback;
+        if (playback == null)
         {
             return;
         }
 
-        var len = Bass.ChannelGetLength(stream);
+        var len = Bass.ChannelGetLength(playback.Channel);
         if (len > 0)
         {
             var pos = (long)(len * Math.Clamp(percentage, 0.0, 1.0));
-            Bass.ChannelSetPosition(stream, pos);
+            Seek(playback, pos);
         }
+    }
+
+    private static void Seek(StreamPlayback playback, long position)
+    {
+        if (Bass.ChannelSetPosition(playback.Channel, position) &&
+            Volatile.Read(ref playback.Ended) != 0 &&
+            position < Bass.ChannelGetLength(playback.Channel))
+            Volatile.Write(ref playback.Ended, 0);
     }
 
     public TimeSpan GetDuration()
@@ -643,12 +709,20 @@ public partial class SimpleAudioPlayer : IDisposable
 
     private void EndSync(int handle, int channel, int data, IntPtr user)
     {
+        var playback = _state.Playback;
+        if (playback == null || playback.Channel != channel || playback.Generation != user ||
+            Interlocked.Exchange(ref playback.Ended, 1) != 0)
+            return;
+
         PlaybackEnded?.Invoke();
     }
 
     private void DeviceFailSync(int handle, int channel, int data, IntPtr user)
     {
-        if (channel == 0 || Interlocked.CompareExchange(ref _state.IsRecoveringDevice, 1, 0) != 0)
+        var playback = _state.Playback;
+        if (playback == null || playback.Channel != channel || playback.Generation != user ||
+            !playback.CanRecover(automatic: true) ||
+            Interlocked.CompareExchange(ref playback.IsRecoveringDevice, 1, 0) != 0)
         {
             return;
         }
@@ -658,12 +732,7 @@ public partial class SimpleAudioPlayer : IDisposable
             try
             {
                 await Task.Delay(150).ConfigureAwait(false);
-                if (Stream != channel)
-                {
-                    return;
-                }
-
-                TryRecoverPlayback(resumePlayback: true);
+                TryRecoverPlayback(playback, resumePlayback: true, automatic: true);
             }
             catch
             {
@@ -671,13 +740,16 @@ public partial class SimpleAudioPlayer : IDisposable
             }
             finally
             {
-                Interlocked.Exchange(ref _state.IsRecoveringDevice, 0);
+                Interlocked.Exchange(ref playback.IsRecoveringDevice, 0);
             }
         });
     }
 
     private static string GetBassPluginName(string baseName)
     {
+        if (OperatingSystem.IsIOS())
+            return IosFrameworkPath(baseName);
+
         if (OperatingSystem.IsWindows())
         {
             return $"{baseName}.dll";

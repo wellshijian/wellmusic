@@ -18,6 +18,7 @@ public sealed partial class MobileShellViewModel : ObservableObject, IDisposable
     private readonly ILoginInitializationService _login;
     private readonly MobilePage _searchPage;
     private int _accountVersion;
+    private bool _startupUpdateChecked;
 
     public MobileShellViewModel(
         IMobilePlatformServices platform, MobileNavigationService navigation,
@@ -114,6 +115,27 @@ public sealed partial class MobileShellViewModel : ObservableObject, IDisposable
         }
     }
 
+    internal void OnMainViewAttached()
+    {
+        if (_startupUpdateChecked || Platform.IsHeadlessTest)
+            return;
+        _startupUpdateChecked = true;
+        _ = CheckForUpdatesOnStartupAsync();
+    }
+
+    internal async Task<UpdateCheckResult?> CheckForUpdatesOnStartupAsync()
+    {
+        try
+        {
+            return await Profile.Settings.TryCheckForUpdatesOnStartupAsync();
+        }
+        catch (Exception error)
+        {
+            Log.Warning(error, "启动自动检查更新失败");
+            return null;
+        }
+    }
+
     private async Task UpdateAccountAsync(bool loggedIn)
     {
         if (Navigation.CurrentPage is MobilePage { Model: LoginViewModel })
@@ -172,6 +194,13 @@ public sealed partial class MobileShellViewModel : ObservableObject, IDisposable
         Search.IsOpen = true;
         Navigation.PushPage(_searchPage);
     }
+
+    [RelayCommand]
+    private Task RefreshRoamingAsync() => Task.WhenAll(
+        DailyRecommend.CanUsePersonalFm
+            ? DailyRecommend.RefreshPersonalFmCommand.ExecuteAsync(null)
+            : Task.CompletedTask,
+        Discover.RetryTopCardsCommand.ExecuteAsync(null));
 
     [RelayCommand] private void OpenDailyRecommend() => Navigation.PushPage(DailyRecommend);
     [RelayCommand] private void OpenNowPlaying() => IsNowPlayingExpanded = HasActiveTrack;

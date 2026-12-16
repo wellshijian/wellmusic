@@ -11,7 +11,7 @@ public sealed class DualTrackAudioPlayer : IDisposable
     private readonly Action _deckBEndedHandler;
     private CancellationTokenSource? _crossfadeCancellation;
 
-    private SimpleAudioPlayer _activeDeck;
+    private volatile SimpleAudioPlayer _activeDeck;
     private SimpleAudioPlayer? _fadingDeck;
     private SimpleAudioPlayer _standbyDeck;
 
@@ -65,6 +65,12 @@ public sealed class DualTrackAudioPlayer : IDisposable
     public string? PreparedSource => _preparedSource;
 
     public bool IsActiveLiveStream => _activeIsLiveStream;
+
+    public RemoteAudioFailureKind ActiveRemoteFailureKind => _activeDeck.ActiveRemoteFailureKind;
+
+    public bool IsActiveRemoteUrlExpired => _activeDeck.IsActiveRemoteUrlExpired;
+
+    public bool IsActiveRemoteSourceFailed => _activeDeck.IsActiveRemoteSourceFailed;
 
     public bool IsPreparedLiveStream => _preparedIsLiveStream;
 
@@ -229,15 +235,21 @@ public sealed class DualTrackAudioPlayer : IDisposable
     public bool Play()
     {
         var played = _activeDeck.Play();
-        _fadingDeck?.Play();
+        if (played && _fadingDeck is { IsPaused: true } fading)
+            fading.Play();
         return played;
     }
 
     public bool TryRecoverPlayback()
     {
-        var recovered = _activeDeck.TryRecoverPlayback(resumePlayback: true);
-        _fadingDeck?.TryRecoverPlayback(resumePlayback: true);
-        return recovered;
+        var active = _activeDeck;
+        if (!active.TryRecoverActivePlayback())
+            return false;
+
+        // 已停止的淡出轨交给过渡任务清理，不能从头启动它。
+        if (_fadingDeck is { IsStopped: false } fading && active == _activeDeck)
+            fading.TryRecoverActivePlayback();
+        return true;
     }
 
     public void Pause()

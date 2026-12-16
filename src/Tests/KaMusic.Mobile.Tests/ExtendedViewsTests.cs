@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using KaMusic.Mobile.Controls;
 using KaMusic.Mobile.Controls.Core;
 using KaMusic.Mobile.Controls.Player;
 using KaMusic.Mobile.ViewModels;
@@ -66,9 +67,14 @@ public sealed class ExtendedViewsTests
         Assert.Equal(0, portrait.Opacity);
         Assert.Equal(1, portrait.Width);
         Assert.Equal(1, portrait.Height);
-        var avatar = Assert.Single(page.GetVisualDescendants().OfType<VelaAvatar>());
-        Assert.Equal(new Size(64, 64), avatar.Bounds.Size);
-        Assert.Equal(profile.UserName, avatar.DisplayName);
+        var guest = page.GetControl<Border>("GuestAvatar");
+        Assert.Equal(new Size(64, 64), guest.Bounds.Size);
+        Assert.Equal(new CornerRadius(32), guest.CornerRadius);
+        var note = Assert.IsType<PathIcon>(guest.Child);
+        Assert.True(note.IsEffectivelyVisible);
+        Assert.Same(MobileIcons.MusicNote, note.Data);
+        Assert.DoesNotContain(page.GetVisualDescendants().OfType<TextBlock>(), text => text.Text?.Contains('♪') == true);
+        Assert.False(Assert.Single(page.GetVisualDescendants().OfType<VelaAvatar>()).IsEffectivelyVisible);
         Assert.Contains(page.GetVisualDescendants().OfType<TextBlock>(), text =>
             text.IsEffectivelyVisible && text.Text == "登录同步歌单、听歌记录与云盘");
         Assert.False(page.GetControl<ItemsControl>("RecentSongs").IsEffectivelyVisible);
@@ -177,6 +183,12 @@ public sealed class ExtendedViewsTests
             history.CloudGradeBadgeText = "Lv.8 · 云端 320 小时";
             host.Layout();
             var page = host.Find<MobileProfileView>();
+            Assert.False(page.GetControl<Border>("GuestAvatar").IsEffectivelyVisible);
+            var avatar = Assert.Single(page.GetVisualDescendants().OfType<VelaAvatar>());
+            Assert.True(avatar.IsEffectivelyVisible);
+            Assert.Equal(new Size(64, 64), avatar.Bounds.Size);
+            Assert.Equal(host.Profile.UserName, avatar.DisplayName);
+            Assert.Same(page.GetControl<Image>("Portrait").Source, avatar.Source);
             Assert.Contains(page.GetVisualDescendants().OfType<VelaBadge>(), badge =>
                 badge.IsEffectivelyVisible && Equals(history.CloudGradeBadgeText, badge.Content));
             var recent = page.GetControl<ItemsControl>("RecentSongs");
@@ -539,10 +551,21 @@ public sealed class ExtendedViewsTests
         Assert.Equal(settings.ChannelMode.Mode, SettingsManager.Settings.AudioChannelMode);
         await settings.CheckForUpdatesCommand.ExecuteAsync(null);
         Assert.False(string.IsNullOrWhiteSpace(settings.UpdateMessage));
+        var autoCheckUpdate = page.FindControl<ToggleSwitch>("AutoCheckUpdate")!;
+        Assert.True(settings.AutoCheckUpdate);
+        Assert.True(autoCheckUpdate.IsChecked);
+        Assert.True(SettingsManager.Settings.AutoCheckUpdate);
+        autoCheckUpdate.IsChecked = false;
+        host.Layout();
+        Assert.False(settings.AutoCheckUpdate);
+        Assert.False(SettingsManager.Settings.AutoCheckUpdate);
+        Assert.Null(await host.Shell.CheckForUpdatesOnStartupAsync());
 
         Assert.True(host.Shell.Platform.IsHeadlessTest);
         var images = Directory.CreateDirectory(BoundedDiskCachedWebImageLoader.DefaultCacheDirectory);
         var audio = Directory.CreateDirectory(Path.Combine(AppStoragePaths.CacheDirectory, "simple-audio-cache", "remote-streams"));
+        var pipe = Path.Combine(Directory.CreateDirectory(ContentStreamCache.DirectoryPath).FullName, "pipe");
+        File.WriteAllBytes(pipe, new byte[1024]);
         var analysis = Path.Combine(audio.Parent!.FullName, "analysis.bin");
         var image = Path.Combine(images.FullName, "cover");
         var stream = Path.Combine(audio.FullName, "stream");
@@ -551,17 +574,22 @@ public sealed class ExtendedViewsTests
         File.WriteAllBytes(analysis, [1]);
         await settings.RefreshCacheSizesCommand.ExecuteAsync(null);
         Assert.Equal("1 KB", settings.ImageCacheSize);
-        Assert.Equal("2 KB", settings.AudioCacheSize);
+        Assert.Equal("3 KB", settings.AudioCacheSize);
         await settings.ClearImageCacheCommand.ExecuteAsync(null);
         Assert.False(File.Exists(image));
         Assert.True(File.Exists(stream));
         Assert.Equal("0 B", settings.ImageCacheSize);
         await settings.ClearAudioCacheCommand.ExecuteAsync(null);
         Assert.False(File.Exists(stream));
+        Assert.False(File.Exists(pipe));
         Assert.True(File.Exists(analysis));
         File.Delete(analysis);
         Assert.Equal("0 B", settings.AudioCacheSize);
         host.Layout();
+
+        host.Restart();
+        Assert.False(host.Profile.Settings.AutoCheckUpdate);
+        Assert.False(SettingsManager.Settings.AutoCheckUpdate);
     }
 
     private sealed class Host : IDisposable

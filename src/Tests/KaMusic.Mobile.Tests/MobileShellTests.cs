@@ -151,6 +151,68 @@ public sealed class MobileShellTests
     }
 
     [AvaloniaFact]
+    public async Task SingerAlbumBackAndSwipePreserveTheSingerAndRestoreSystemBarsOnExit()
+    {
+        using var host = new Host();
+        var navigation = host.Shell.Navigation;
+        var platform = Assert.IsType<MobileTestApp.TestPlatform>(host.Shell.Platform);
+        host.App.RequestedThemeVariant = ThemeVariant.Light;
+        host.Shell.OpenSearchCommand.Execute(null);
+        var previous = navigation.CurrentPage;
+        Assert.False(navigation.IsImmersive);
+        Assert.False(platform.DarkSystemBarBackground);
+        host.Shell.Search.OpenSingerCommand.Execute(new SearchAuthorItem { AuthorId = 42, Name = "测试歌手" });
+        var singer = Assert.IsType<SingerViewModel>(navigation.CurrentPage);
+        var album = new SingerAlbumItem(17, "山与海", "测试歌手", "", "首张专辑", 42);
+        singer.Albums.Add(album);
+        singer.CurrentSortText = "专辑";
+        host.Layout();
+        var stack = host.Get<VelaNavigationStack>("MainNavStack");
+        Assert.IsType<MobileSingerView>(stack.CurrentContent);
+        Assert.True(navigation.IsImmersive);
+        Assert.True(platform.DarkSystemBarBackground);
+        Assert.Equal(3, stack.Depth);
+        foreach (var gesture in new[] { "swipe", "model", "back" })
+        {
+            await singer.OpenAlbumCommand.ExecuteAsync(album);
+            if (gesture == "back")
+            {
+                host.Recreate();
+                stack = host.Get<VelaNavigationStack>("MainNavStack");
+            }
+            host.Layout();
+            Assert.Same(singer, Assert.IsType<PlaylistPage>(navigation.CurrentPage).Source);
+            Assert.True(navigation.IsImmersive);
+            Assert.True(platform.DarkSystemBarBackground);
+            Assert.Equal(4, stack.Depth);
+            Assert.Same(singer, Assert.IsType<MobileCollectionDetailView>(stack.CurrentContent).DataContext);
+            if (gesture == "swipe")
+            {
+                using var finger = host.Window.TouchBegin(new Point(6, 116));
+                host.Window.TouchMove(finger, new Point(246, 116));
+                host.Window.TouchEnd(finger, new Point(246, 116));
+            }
+            else if (gesture == "model")
+                singer.BackToAlbumsCommand.Execute(null);
+            else
+                Assert.True(host.Back());
+            host.Layout();
+            Assert.Equal(3, stack.Depth);
+            Assert.Same(singer, navigation.CurrentPage);
+            Assert.False(singer.IsAlbumDetailVisible);
+            Assert.True(singer.IsAlbumBrowserVisible);
+            var view = Assert.IsType<MobileSingerView>(stack.CurrentContent);
+            Assert.Equal("专辑", view.GetControl<VelaSegmentedControl>("SingerTabs").SelectedItem);
+            Assert.True(platform.DarkSystemBarBackground);
+        }
+        Assert.True(host.Back());
+        Assert.Same(previous, navigation.CurrentPage);
+        Assert.False(navigation.IsImmersive);
+        Assert.False(platform.DarkSystemBarBackground);
+        Assert.True(Assert.Single(host.View.GetVisualDescendants().OfType<MobileSearchView>()).IsEffectivelyVisible);
+    }
+
+    [AvaloniaFact]
     public async Task TagRankAndLocalReturnToTheirOwnListAndSearchCollectionsReturnToSearch()
     {
         using var host = new Host();
@@ -637,8 +699,10 @@ public sealed class MobileShellTests
             host.Layout();
             var content = Assert.Single(stack.GetVisualDescendants().OfType<Control>(),
                 control => control.GetType() == view && control.DataContext == model);
-            if (model == collection)
+            if (model == collection || model == singer || model == shell.Profile.Login)
             {
+                Assert.Same(content, stack.CurrentContent);
+                Assert.Equal(model != shell.Profile.Login, shell.Navigation.IsImmersive);
                 Assert.Empty(stack.GetVisualDescendants().OfType<VelaNavigationBar>());
                 Assert.Equal(0, content.TranslatePoint(default, stack)!.Value.Y);
                 Assert.True(content.GetControl<Button>("Back").TranslatePoint(default, stack)!.Value.Y >= 59);
@@ -655,6 +719,51 @@ public sealed class MobileShellTests
         }
         Assert.False(locator.Match(null));
         Assert.Null(locator.Build(new object()));
+    }
+
+    [AvaloniaFact]
+    public void LoginRespectsSystemBarsAndKeyboardAndExpiresTheQrCodeOnViewRecreation()
+    {
+        using var host = new Host();
+        var shell = host.Shell;
+        var platform = Assert.IsType<MobileTestApp.TestPlatform>(shell.Platform);
+        shell.SelectedTabIndex = 3;
+        VelaSafeArea.SetSimulatedInsets(host.View, new Thickness(0, 59, 0, 34));
+        shell.Profile.OpenLoginCommand.Execute(null);
+        var login = shell.Profile.Login;
+        var stack = host.Get<VelaNavigationStack>("MainNavStack");
+        var view = Assert.IsType<MobileLoginView>(stack.CurrentContent);
+        Assert.False(shell.Navigation.IsImmersive);
+        foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+        {
+            host.App.RequestedThemeVariant = theme;
+            host.Layout();
+            Assert.Equal(theme == ThemeVariant.Dark, platform.DarkSystemBarBackground);
+            Assert.Equal(255, Assert.IsAssignableFrom<ISolidColorBrush>(view.Background).Color.A);
+            Assert.Equal(new Size(44, 44), view.GetControl<Button>("Back").Bounds.Size);
+            using var frame = host.Window.CaptureRenderedFrame();
+            Assert.NotNull(frame);
+        }
+
+        var body = Assert.Single(view.GetVisualDescendants().OfType<VelaSafeArea>(), area => area.AvoidKeyboard);
+        var scroll = Assert.IsType<ScrollViewer>(body.Content);
+        var height = scroll.Bounds.Height;
+        VelaSafeArea.SetSimulatedKeyboardHeight(host.View, 300);
+        host.Layout();
+        Assert.Equal(height + 34 - 300, scroll.Bounds.Height);
+        Assert.True(scroll.Extent.Height > scroll.Viewport.Height);
+
+        login.IsQrLoginSelected = true;
+        host.Layout();
+        login.IsQrExpired = false;
+        host.Recreate();
+        Assert.True(login.IsQrExpired);
+        Assert.Equal("请刷新二维码后重新扫码", login.QrStatusMessage);
+        var restored = Assert.IsType<MobileLoginView>(host.Get<VelaNavigationStack>("MainNavStack").CurrentContent);
+        Assert.NotSame(view, restored);
+        Assert.True(restored.GetControl<Button>("ExpiredQr").IsEffectivelyVisible);
+        Assert.True(host.Back());
+        Assert.Same(shell.Profile, shell.Navigation.CurrentPage);
     }
 
     [AvaloniaFact]

@@ -2,8 +2,8 @@ using System.Windows.Input;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Data.Converters;
-using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using CommunityToolkit.Mvvm.Input;
 using KaMusic.Mobile.Views;
 using KugouAvaloniaPlayer.ViewModels;
 
@@ -61,24 +61,47 @@ public partial class MobileTrackList : UserControl
 
     public MobileTrackList() => InitializeComponent();
 
-    private async void PlayAll(object? sender, RoutedEventArgs e)
+    [RelayCommand]
+    private Task PlayAllAsync() => ReplaceQueueAsync(shuffle: false);
+
+    [RelayCommand]
+    private Task ShuffleAsync() => ReplaceQueueAsync(shuffle: true);
+
+    private async Task ReplaceQueueAsync(bool shuffle)
     {
-        if (Songs is { Count: > 0 } songs && this.FindAncestorOfType<MobileMainView>() is { } view)
-            await view.Shell.Player.ReplacePlaybackQueueAsync(songs);
+        if (Songs is not { Count: > 0 } songs || this.FindAncestorOfType<MobileMainView>() is not { } view)
+            return;
+        var queue = songs.ToArray();
+        if (shuffle)
+            Random.Shared.Shuffle(queue);
+        await view.Shell.Player.ReplacePlaybackQueueAsync(queue);
     }
 
-    private async void ShowBatch(object? sender, RoutedEventArgs e)
+    [RelayCommand]
+    private async Task ShowBatchAsync()
     {
         if (Songs is { Count: > 0 } songs && this.FindAncestorOfType<MobileMainView>() is { } view)
             await view.Shell.SongInteractions.ShowBatchActionsAsync(songs);
     }
 
-    internal int IndexOf(MobileSongRow row) => row.GetVisualAncestors().OfType<Control>()
-        .Select(Rows.IndexFromContainer).FirstOrDefault(index => index >= 0, -1);
+    internal int IndexOf(MobileSongRow row) => Rows.IndexFromContainer(row);
+}
 
-    private void OnIndexChanged(object? sender, ContainerIndexChangedEventArgs e)
-    {
-        if (IsRanked)
-            e.Container.GetVisualDescendants().OfType<MobileSongRow>().FirstOrDefault()?.UpdateRank();
-    }
+// Recycle the row itself. Clearing a templated ContentPresenter discards its song view.
+internal sealed class MobileSongItemsControl : ItemsControl
+{
+    protected override Type StyleKeyOverride => typeof(ItemsControl);
+
+    protected override Control CreateContainerForItemOverride(object? item, int index, object? recycleKey) =>
+        new MobileSongRow();
+
+    // During backward realization IndexFromContainer isn't populated yet.
+    protected override void PrepareContainerForItemOverride(Control container, object? item, int index) =>
+        ((MobileSongRow)container).UpdateRank(index);
+
+    protected override void ContainerIndexChangedOverride(Control container, int oldIndex, int newIndex) =>
+        ((MobileSongRow)container).UpdateRank(newIndex);
+
+    // Keep the row's XAML content, but release the song and its cover while pooled.
+    protected override void ClearContainerForItemOverride(Control container) => container.DataContext = null;
 }

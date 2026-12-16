@@ -42,8 +42,9 @@ public partial class PlayerViewModel
         PersonalFmSongPoolId songPoolId,
         SongItem? startSong = null)
     {
+        using var change = new TrackChange(this);
         var request = await _personalFmService.StartAsync(songs, mode, songPoolId, startSong);
-        if (request == null)
+        if (!change.IsCurrent || request == null)
             return;
 
         await PlayPersonalFmRequestAsync(request);
@@ -57,24 +58,29 @@ public partial class PlayerViewModel
 
     public async Task<bool> DislikeCurrentPersonalFmAsync()
     {
+        using var change = new TrackChange(this);
         var result = await _personalFmService.DislikeCurrentAsync();
-        return await HandlePersonalFmAdvanceResultAsync(result);
+        return change.IsCurrent && await HandlePersonalFmAdvanceResultAsync(result);
     }
 
     public async Task PlayNextPersonalFmAsync(bool trackFinished = false)
     {
+        using var change = new TrackChange(this);
         var result = await _personalFmService.PlayNextAsync(
             Math.Max(0, (int)Math.Floor(CurrentPositionSeconds)),
             trackFinished || HasCurrentSongReachedTail(),
             trackFinished);
 
-        await HandlePersonalFmAdvanceResultAsync(result);
+        if (change.IsCurrent)
+            await HandlePersonalFmAdvanceResultAsync(result,
+                trackFinished ? PlaybackTriggerSource.AutoAdvance : PlaybackTriggerSource.User);
     }
 
     public async Task PlayPreviousPersonalFmAsync()
     {
+        using var change = new TrackChange(this);
         var request = await _personalFmService.PlayPreviousAsync();
-        if (request != null)
+        if (change.IsCurrent && request != null)
             await PlayPersonalFmRequestAsync(request);
     }
 
@@ -114,7 +120,8 @@ public partial class PlayerViewModel
         _personalFmService.AdvanceForAutoTransition(nextSong);
     }
 
-    private async Task<bool> HandlePersonalFmAdvanceResultAsync(PersonalFmAdvanceResult result)
+    private async Task<bool> HandlePersonalFmAdvanceResultAsync(PersonalFmAdvanceResult result,
+        PlaybackTriggerSource source = PlaybackTriggerSource.User)
     {
         if (!string.IsNullOrWhiteSpace(result.UnavailableMessage))
             ShowPersonalFmUnavailableToast(result.UnavailableMessage);
@@ -122,13 +129,15 @@ public partial class PlayerViewModel
         if (!result.Success || result.PlaybackRequest == null)
             return false;
 
-        await PlayPersonalFmRequestAsync(result.PlaybackRequest);
+        await PlayPersonalFmRequestAsync(result.PlaybackRequest, source);
         return true;
     }
 
-    private Task PlayPersonalFmRequestAsync(PersonalFmPlaybackRequest request)
+    private Task PlayPersonalFmRequestAsync(PersonalFmPlaybackRequest request,
+        PlaybackTriggerSource source = PlaybackTriggerSource.User)
     {
-        return PlaySongAsync(request.Song, request.ContextList as IList<SongItem> ?? request.ContextList.AsValueEnumerable().ToList(), true);
+        return PlaySongAsync(request.Song, request.ContextList as IList<SongItem> ?? request.ContextList.AsValueEnumerable().ToList(),
+            preservePersonalFmSession: true, triggerSource: source);
     }
 
     private void OnPersonalFmServiceStateChanged()
