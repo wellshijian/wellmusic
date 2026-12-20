@@ -240,6 +240,8 @@ public class AppSettings
 
     public bool EnableSeamlessTransition { get; set; } = true;
 
+    public bool PreserveOutro { get; set; }
+
     public bool EnableNowPlayingVisualizer { get; set; }
 
     public bool UseLightweightNowPlayingLyricScroll { get; set; }
@@ -339,22 +341,40 @@ public class LocalPlaylistMeta
 
 public class CustomDailyRecommendSettings
 {
+    public const string ModeRemote = "remote";
+    public const string ModeLocal = "local";
+
     public bool LabUnlocked { get; set; }
     public bool Enabled { get; set; }
+    public string Mode { get; set; } = ModeRemote;
     public string Url { get; set; } = string.Empty;
     public string BearerToken { get; set; } = string.Empty;
     public string DefaultSource { get; set; } = "all";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsLocalMode => string.Equals(Mode, ModeLocal, System.StringComparison.OrdinalIgnoreCase);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsLocalActive => Enabled && IsLocalMode;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsRemoteActive => Enabled && !IsLocalMode;
+
+    public static string NormalizeMode(string? mode) =>
+        string.Equals(mode?.Trim(), ModeLocal, System.StringComparison.OrdinalIgnoreCase)
+            ? ModeLocal
+            : ModeRemote;
 }
 
-public sealed record DailyRecommendSourceOption(string Key, string DisplayName)
+public sealed record DailyRecommendSourceOption(string Key, string DisplayName, string ShortDisplayName)
 {
     public static readonly DailyRecommendSourceOption[] All =
     [
-        new("all", "全部聚合"),
-        new("ytmusic", "YTMusic"),
-        new("netease", "网易云"),
-        new("qqmusic", "QQ 音乐"),
-        new("kugou", "酷狗原生")
+        new("all", "全部聚合", "全部"),
+        new("netease", "网易云", "网易云"),
+        new("qqmusic", "QQ 音乐", "QQ 音乐"),
+        new("ytmusic", "YTMusic", "YT Music"),
+        new("kugou", "酷狗原生", "酷狗")
     ];
 
     public static DailyRecommendSourceOption Find(string? key)

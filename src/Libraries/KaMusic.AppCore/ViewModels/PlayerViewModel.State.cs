@@ -96,10 +96,22 @@ public partial class PlayerViewModel
             PlaybackSpeed,
             IsPlayingAudio && !_player.IsPaused && !IsBuffering && !IsSwitchingQuality);
 
-        // The FFT snapshot is only consumed by the visualizer and by transition
-        // telemetry inside the analysis window; skip the BASS FFT otherwise.
+        // Transition analysis consumes its telemetry once. A queue change
+        // invalidates the pending profile and enables sampling again.
+        var canRunTransition = IsSeamlessTransitionEnabled &&
+            !_player.IsCrossfading &&
+            !_player.IsActiveLiveStream &&
+            TotalDurationSeconds > 0 &&
+            !IsWatchdogSuppressed;
         var remainingSec = Math.Max(0, TotalDurationSeconds - pos.TotalSeconds);
-        if (IsNowPlayingVisualizerEnabled || (IsSeamlessTransitionEnabled && remainingSec <= AnalysisWindowSec))
+        var needsTransitionSamples = canRunTransition &&
+            remainingSec <= AnalysisWindowSec &&
+            !_autoTransitionStarted &&
+            !_isAnalyzingTransition &&
+            !_player.IsPreparedLiveStream &&
+            (_isPreparingNextTrack || _preparedNextSong != null) &&
+            (_pendingTransitionProfile == null || _pendingTransitionSong != _preparedNextSong);
+        if (IsNowPlayingVisualizerEnabled || needsTransitionSamples)
         {
             var analysisSnapshot = _player.GetActiveAnalysisSnapshot();
             if (IsSeamlessTransitionEnabled)
@@ -123,11 +135,7 @@ public partial class PlayerViewModel
             ResetTransitionPipeline(false);
         }
 
-        if (!IsSeamlessTransitionEnabled ||
-            _player.IsCrossfading ||
-            _player.IsActiveLiveStream ||
-            TotalDurationSeconds <= 0 ||
-            IsWatchdogSuppressed)
+        if (!canRunTransition)
             return;
 
         var requestVersion = _playRequestVersion;
@@ -141,7 +149,7 @@ public partial class PlayerViewModel
         if (remainingSec <= AnalysisWindowSec)
             _ = EnsureTransitionAnalysisAsync(requestVersion, currentLoadCts.Token);
 
-        TryStartAutoCrossfade(remainingSec);
+        TryStartAutoCrossfade(remainingSec, pos.TotalSeconds);
     }
 
     public void BeginProgressDrag()
@@ -547,6 +555,9 @@ public partial class PlayerViewModel
     partial void OnMusicVolumeChanged(float value)
     {
         _player.SetVolume(value);
+        if (SettingsManager.Settings.MusicVolume == value)
+            return;
+
         SettingsManager.Settings.MusicVolume = value;
         SettingsManager.Save();
     }
@@ -555,8 +566,11 @@ public partial class PlayerViewModel
     {
         var normalized = Math.Clamp(value, 0.5f, 2.0f);
         _player.SetPlaybackSpeed(normalized);
-        SettingsManager.Settings.PlaybackSpeed = normalized;
-        SettingsManager.Save();
+        if (SettingsManager.Settings.PlaybackSpeed != normalized)
+        {
+            SettingsManager.Settings.PlaybackSpeed = normalized;
+            SettingsManager.Save();
+        }
 
         var selection = FormatPlaybackSpeedSelection(normalized);
         if (!string.Equals(PlaybackSpeedSelection, selection, StringComparison.Ordinal))
@@ -568,6 +582,11 @@ public partial class PlayerViewModel
         BeginNowPlayingSongTransition();
         _ = _systemMediaSessionService.UpdateSongAsync(value);
         _systemMediaSessionService.UpdateTimeline(CurrentPositionSeconds, TotalDurationSeconds);
+    }
+
+    partial void OnIsLikedChanged(bool value)
+    {
+        _systemMediaSessionService.UpdateFavoriteState(value);
     }
 
     partial void OnIsPlayingAudioChanged(bool value)
@@ -582,8 +601,11 @@ public partial class PlayerViewModel
 
     partial void OnMusicQualityChanged(string value)
     {
-        SettingsManager.Settings.MusicQuality = value;
-        SettingsManager.Save();
+        if (SettingsManager.Settings.MusicQuality != value)
+        {
+            SettingsManager.Settings.MusicQuality = value;
+            SettingsManager.Save();
+        }
 
         if (!string.Equals(QualitySelection, value, StringComparison.OrdinalIgnoreCase))
             SetQualitySelectionSilently(value);
@@ -688,6 +710,9 @@ public partial class PlayerViewModel
     public async Task LoadLikeListAsync()
     {
         await _favoriteService.LoadLikeListAsync();
+        await Dispatcher.UIThread.Resume();
+        var song = DisplayedPlayingSong ?? CurrentPlayingSong;
+        IsLiked = song != null && _favoriteService.IsLiked(song.Hash);
     }
 
     public void ApplyCustomEQ(float[] gains)
@@ -714,6 +739,8 @@ public partial class PlayerViewModel
         }
     }
 
+    public void SetPreserveOutro(bool enabled) => PreserveOutro = enabled;
+
     public void SetNowPlayingVisualizerEnabled(bool enabled)
     {
         if (IsNowPlayingVisualizerEnabled == enabled)
@@ -730,6 +757,9 @@ public partial class PlayerViewModel
             _ = _audioEffectsService.SetVolumeNormalizationEnabledAsync(CurrentPlayingSong);
         else
             _audioEffectsService.DisableVolumeNormalization();
+
+        // A track prepared while normalization was off has no measured gain yet.
+        RefreshPreparedNormalization();
     }
 
     public bool SetOutputDevice(int deviceId)

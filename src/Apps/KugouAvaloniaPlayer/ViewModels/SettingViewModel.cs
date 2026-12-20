@@ -74,8 +74,11 @@ public partial class SettingViewModel : PageViewModelBase
     private readonly UserClient _userClient;
     private readonly CloudListeningSyncService _cloudListeningSyncService;
     private readonly CustomDailyRecommendClient _customDailyRecommendClient;
+    private readonly IKugouToastManager _toastManager;
+    public LocalDailyBindingController LocalDailyBinding { get; }
 
     private bool _isApplyingSettingsSnapshot;
+    private bool _isUpdatingDailyModeToggle;
     private int _lastAppliedOutputDeviceId = AppSettings.SystemDefaultAudioOutputDeviceId;
     private DispatcherTimer? _colorSettingsSaveTimer;
 
@@ -154,6 +157,7 @@ public partial class SettingViewModel : PageViewModelBase
     [ObservableProperty] public partial bool UseLightweightNowPlayingLyricScroll { get; set; }
 
     [ObservableProperty] public partial bool EnableSeamlessTransition { get; set; } = true;
+    [ObservableProperty] public partial bool PreserveOutro { get; set; }
 
     [ObservableProperty] public partial bool EnableSurround { get; set; }
 
@@ -233,6 +237,7 @@ public partial class SettingViewModel : PageViewModelBase
 
     public bool HasLabUnlockHint => !string.IsNullOrWhiteSpace(LabUnlockHint);
 
+    [ObservableProperty] public partial bool MultiPlatformDailyEnabled { get; set; }
     [ObservableProperty] public partial bool CustomDailyRecommendEnabled { get; set; }
     [ObservableProperty] public partial string CustomDailyRecommendUrl { get; set; } = string.Empty;
     [ObservableProperty] public partial string CustomDailyRecommendToken { get; set; } = string.Empty;
@@ -253,12 +258,19 @@ public partial class SettingViewModel : PageViewModelBase
         IDesktopMainWindowService mainWindowService, IMessenger messenger, ITaskbarLyricsService taskbarLyricsService,
         IDesktopLyricWindowService desktopLyricWindowService, INavigationService navigation,
         CloudListeningSyncService cloudListeningSyncService,
-        CustomDailyRecommendClient customDailyRecommendClient)
+        CustomDailyRecommendClient customDailyRecommendClient,
+        LocalDailyRecommendService localDailyRecommendService,
+        IKugouToastManager toastManager)
     {
         _navigation = navigation;
         _userClient = userClient;
         _cloudListeningSyncService = cloudListeningSyncService;
         _customDailyRecommendClient = customDailyRecommendClient;
+        _toastManager = toastManager;
+        LocalDailyBinding = new LocalDailyBindingController(
+            localDailyRecommendService,
+            notify: (msg, type) => toastManager.CreateToast().OfType(type).WithTitle(msg).Dismiss().After(TimeSpan.FromSeconds(3)).Queue(),
+            onBindingChanged: () => messenger.Send(new CustomDailyRecommendSettingsChangedEvent()));
         _authClient = authClient;
         _dialogManager = dialogManager;
         _eqSettingsViewModel = eqSettingsViewModel;
@@ -305,6 +317,7 @@ public partial class SettingViewModel : PageViewModelBase
             EnableSurround = SettingsManager.Settings.EnableSurround;
             EnableVolumeNormalization = SettingsManager.Settings.EnableVolumeNormalization;
             EnableSeamlessTransition = SettingsManager.Settings.EnableSeamlessTransition;
+            PreserveOutro = SettingsManager.Settings.PreserveOutro;
             EnableNowPlayingVisualizer = SettingsManager.Settings.EnableNowPlayingVisualizer;
             UseLightweightNowPlayingLyricScroll = SettingsManager.Settings.UseLightweightNowPlayingLyricScroll;
             RefreshOutputDeviceOptions(SettingsManager.Settings.AudioOutputDeviceId);
@@ -746,6 +759,13 @@ public partial class SettingViewModel : PageViewModelBase
         if (_isApplyingSettingsSnapshot) return;
 
         _playbackSettings.SetSeamlessTransition(value);
+    }
+
+    partial void OnPreserveOutroChanged(bool value)
+    {
+        if (_isApplyingSettingsSnapshot) return;
+
+        _playbackSettings.SetPreserveOutro(value);
     }
 
     partial void OnEnableNowPlayingVisualizerChanged(bool value)
@@ -1251,6 +1271,7 @@ public partial class SettingViewModel : PageViewModelBase
             EnableSurround = SettingsManager.Settings.EnableSurround;
             EnableVolumeNormalization = SettingsManager.Settings.EnableVolumeNormalization;
             EnableSeamlessTransition = SettingsManager.Settings.EnableSeamlessTransition;
+            PreserveOutro = SettingsManager.Settings.PreserveOutro;
             EnableNowPlayingVisualizer = SettingsManager.Settings.EnableNowPlayingVisualizer;
             UseLightweightNowPlayingLyricScroll = SettingsManager.Settings.UseLightweightNowPlayingLyricScroll;
             RefreshOutputDeviceOptions(SettingsManager.Settings.AudioOutputDeviceId);
@@ -1298,6 +1319,7 @@ public partial class SettingViewModel : PageViewModelBase
         Player.UpdateAudioEffects(SelectedEQPreset, EnableSurround);
         Player.SetVolumeNormalizationEnabled(EnableVolumeNormalization);
         Player.SetSeamlessTransitionEnabled(EnableSeamlessTransition);
+        Player.SetPreserveOutro(PreserveOutro);
         Player.SetNowPlayingVisualizerEnabled(EnableNowPlayingVisualizer);
         Player.SetChannelMode(SelectedAudioChannelMode.Mode);
         ApplySavedOutputDevice();
@@ -1856,10 +1878,12 @@ public partial class SettingViewModel : PageViewModelBase
     {
         var cfg = SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
         IsCustomDailyLabVisible = cfg.LabUnlocked;
-        CustomDailyRecommendEnabled = cfg.Enabled;
+        MultiPlatformDailyEnabled = cfg.IsLocalActive;
+        CustomDailyRecommendEnabled = cfg.IsRemoteActive;
         CustomDailyRecommendUrl = cfg.Url ?? string.Empty;
         CustomDailyRecommendToken = cfg.BearerToken ?? string.Empty;
         SelectedCustomDailyRecommendSource = DailyRecommendSourceOption.Find(cfg.DefaultSource);
+        LocalDailyBinding.RefreshStatuses();
     }
 
     [RelayCommand]
@@ -1906,15 +1930,90 @@ public partial class SettingViewModel : PageViewModelBase
         LabUnlockHint = string.Empty;
     }
 
-    partial void OnCustomDailyRecommendEnabledChanged(bool value)
+    partial void OnMultiPlatformDailyEnabledChanged(bool value)
     {
-        if (_isApplyingSettingsSnapshot)
+        if (_isApplyingSettingsSnapshot || _isUpdatingDailyModeToggle)
             return;
 
-        SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
-        SettingsManager.Settings.CustomDailyRecommend.Enabled = value;
+        var cfg = SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
+        var wasRemoteActive = cfg.IsRemoteActive;
+
+        _isUpdatingDailyModeToggle = true;
+        try
+        {
+            if (value)
+            {
+                cfg.Enabled = true;
+                cfg.Mode = CustomDailyRecommendSettings.ModeLocal;
+                CustomDailyRecommendEnabled = false;
+                LocalDailyBinding.RefreshStatuses();
+            }
+            else
+            {
+                LocalDailyBinding.CancelQr();
+                LocalDailyBinding.CancelPaste();
+                if (cfg.IsLocalMode)
+                    cfg.Enabled = false;
+            }
+        }
+        finally
+        {
+            _isUpdatingDailyModeToggle = false;
+        }
+
         SettingsManager.Save();
         _messenger.Send(new CustomDailyRecommendSettingsChangedEvent());
+
+        if (value && wasRemoteActive)
+        {
+            _toastManager.CreateToast()
+                .OfType(Avalonia.Controls.Notifications.NotificationType.Information)
+                .WithTitle("已开启多平台每日推荐，已自动关闭实验室推荐源")
+                .Dismiss().After(TimeSpan.FromSeconds(3))
+                .Queue();
+        }
+    }
+
+    partial void OnCustomDailyRecommendEnabledChanged(bool value)
+    {
+        if (_isApplyingSettingsSnapshot || _isUpdatingDailyModeToggle)
+            return;
+
+        var cfg = SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
+        var wasLocalActive = cfg.IsLocalActive;
+
+        _isUpdatingDailyModeToggle = true;
+        try
+        {
+            if (value)
+            {
+                LocalDailyBinding.CancelQr();
+                LocalDailyBinding.CancelPaste();
+                cfg.Enabled = true;
+                cfg.Mode = CustomDailyRecommendSettings.ModeRemote;
+                MultiPlatformDailyEnabled = false;
+            }
+            else if (!cfg.IsLocalMode)
+            {
+                cfg.Enabled = false;
+            }
+        }
+        finally
+        {
+            _isUpdatingDailyModeToggle = false;
+        }
+
+        SettingsManager.Save();
+        _messenger.Send(new CustomDailyRecommendSettingsChangedEvent());
+
+        if (value && wasLocalActive)
+        {
+            _toastManager.CreateToast()
+                .OfType(Avalonia.Controls.Notifications.NotificationType.Information)
+                .WithTitle("已开启自定义推荐源，已自动关闭多平台每日推荐")
+                .Dismiss().After(TimeSpan.FromSeconds(3))
+                .Queue();
+        }
     }
 
     partial void OnSelectedCustomDailyRecommendSourceChanged(DailyRecommendSourceOption value)
@@ -1952,7 +2051,15 @@ public partial class SettingViewModel : PageViewModelBase
         CustomDailyRecommendToken = token;
 
         var cfg = SettingsManager.Settings.CustomDailyRecommend ??= new CustomDailyRecommendSettings();
-        cfg.Enabled = CustomDailyRecommendEnabled;
+        if (CustomDailyRecommendEnabled)
+        {
+            cfg.Enabled = true;
+            cfg.Mode = CustomDailyRecommendSettings.ModeRemote;
+        }
+        else if (!cfg.IsLocalMode)
+        {
+            cfg.Enabled = false;
+        }
         cfg.Url = url;
         cfg.BearerToken = token;
         cfg.DefaultSource = sourceKey;

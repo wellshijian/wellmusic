@@ -53,6 +53,10 @@
         </Border>
       </v:VelaSettingsGroup>
       <ext:AudioOutputSettings />
+      <v:VelaSettingsGroup Header="每日推荐">
+        <v:VelaSettingsRow x:Name="MultiPlatformDailyRow" Title="多平台每日推荐" Description="{Binding MultiPlatformDailySummary}"
+                           IsClickable="True" ShowChevron="True" Command="{Binding OpenMultiPlatformDailySettingsCommand}" />
+      </v:VelaSettingsGroup>
       <v:VelaSettingsGroup Header="缓存" Description="清理后，封面和在线音乐会在需要时重新加载。">
         <v:VelaSettingsGroup.HeaderAction>
           <Button Classes="ghost" Content="刷新" Command="{Binding RefreshCacheSizesCommand}" />
@@ -69,10 +73,19 @@
           <ToggleSwitch x:Name="AutoCheckUpdate" MinHeight="44" IsChecked="{Binding AutoCheckUpdate, Mode=TwoWay}"
                         AutomationProperties.Name="启动时自动检查更新" />
         </v:VelaSettingsRow>
-        <v:VelaSettingsRow Title="KaMusic" Description="{Binding VersionText}" Icon="{StaticResource VelaIconInfo}">
-          <Button Classes="secondary" Content="检查更新" Command="{Binding CheckForUpdatesCommand}" />
-        </v:VelaSettingsRow>
-        <ext:UpdateStatus />
+        <StackPanel>
+          <v:VelaSettingsRow x:Name="VersionRow" Title="KaMusic" Description="{Binding VersionText}" Icon="{StaticResource VelaIconInfo}"
+                             IsClickable="True" Command="{Binding TapVersionCommand}">
+            <Button Classes="secondary" Content="检查更新" Command="{Binding CheckForUpdatesCommand}" />
+          </v:VelaSettingsRow>
+          <TextBlock Classes="caption" Margin="16,0,16,12" TextWrapping="Wrap" Foreground="{DynamicResource VelaAccentBrush}"
+                     Text="{Binding LabUnlockHint}" IsVisible="{Binding HasLabUnlockHint}" />
+          <ext:UpdateStatus />
+        </StackPanel>
+      </v:VelaSettingsGroup>
+      <v:VelaSettingsGroup x:Name="LabSettingsGroup" Header="实验室" IsVisible="{Binding IsCustomDailyLabVisible}">
+        <v:VelaSettingsRow Title="自定义每日推荐" Description="{Binding CustomDailySummary}"
+                           IsClickable="True" ShowChevron="True" Command="{Binding OpenCustomDailySettingsCommand}" />
       </v:VelaSettingsGroup>
     </StackPanel>
   </ScrollViewer>

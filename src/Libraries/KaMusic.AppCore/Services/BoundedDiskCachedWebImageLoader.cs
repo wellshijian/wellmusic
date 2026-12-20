@@ -11,6 +11,7 @@ using AsyncImageLoader.Loaders;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using KugouAvaloniaPlayer.Converters;
+using SkiaSharp;
 
 namespace KugouAvaloniaPlayer.Services;
 
@@ -28,10 +29,14 @@ public sealed class BoundedDiskCachedWebImageLoader(
     private const int DefaultMaxMemoryEntries = 200;
     private const long DefaultMaxMemoryBytes = 32L * 1024 * 1024;
     private const long DefaultDecodedBitmapCacheBytes = 32L * 1024 * 1024;
+    private const int DefaultDecodedCoverMaxEntries = 128;
+    private const long DefaultDecodedCoverCacheBytes = 32L * 1024 * 1024;
     private const int MaxPortraitDecodeWidth = 1920;
     private const long DefaultMaxDiskBytes = 256L * 1024 * 1024;
     private const int EmbeddedCoverDecodeWidth = 128;
+    private const int DefaultThumbnailDecodeWidth = 192;
     private const int PlaybackCoverDecodeWidth = 1080;
+    private const string ThumbnailDecodePrefix = "kg-thumb:";
     private const int DiskMaintenanceWriteThreshold = 64;
     private const long DiskMaintenanceByteThreshold = 16L * 1024 * 1024;
     private static readonly TimeSpan DiskMaintenanceMinInterval = TimeSpan.FromSeconds(30);
@@ -48,12 +53,17 @@ public sealed class BoundedDiskCachedWebImageLoader(
     private readonly Dictionary<string, Task<byte[]?>> _pendingLoads = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DecodedBitmapEntry> _decodedBitmaps = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _decodedBitmapLru = new();
+    private readonly Dictionary<string, CoverBitmapEntry> _coverBitmaps = new(StringComparer.Ordinal);
+    private readonly LinkedList<string> _coverBitmapLru = new();
+    private readonly Dictionary<string, Task<Bitmap?>> _pendingCoverDecodes = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _decodeGate = new(Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
     private readonly LinkedList<string> _leastRecentlyUsed = new();
     private readonly CancellationTokenSource _diskMaintenanceCancellation = new();
 
     private bool _disposed;
     private long _memoryBytes;
     private long _decodedBitmapBytes;
+    private long _coverBitmapBytes;
     private int _diskWritesSinceMaintenance;
     private long _diskBytesWrittenSinceMaintenance;
     private long _lastDiskMaintenanceTick;
@@ -69,16 +79,23 @@ public sealed class BoundedDiskCachedWebImageLoader(
 
     public override async Task<Bitmap?> ProvideImageAsync(string url, IStorageProvider? storageProvider = null)
     {
-        return await ProvideImageWithDecodeWidthAsync(url, null).ConfigureAwait(false);
+        if (TryUnwrapThumbnailSource(url, out var innerUrl, out var decodeWidth))
+            return await ProvideImageWithDecodeWidthAsync(innerUrl, decodeWidth, BitmapInterpolationMode.MediumQuality)
+                .ConfigureAwait(false);
+
+        return await ProvideImageWithDecodeWidthAsync(url, null, BitmapInterpolationMode.HighQuality)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
     ///     获取远程图片，并可在解码阶段限制宽度，用于控制大图的解码内存；
     ///     decodePixelWidth 非正时保持原始尺寸。
+    ///     返回的 Bitmap 可能来自共享解码缓存，调用方不得手动 Dispose。
     /// </summary>
     public async Task<Bitmap?> ProvideImageAsync(string url, int? decodePixelWidth)
     {
-        return await ProvideImageWithDecodeWidthAsync(url, decodePixelWidth).ConfigureAwait(false);
+        return await ProvideImageWithDecodeWidthAsync(url, decodePixelWidth, BitmapInterpolationMode.HighQuality)
+            .ConfigureAwait(false);
     }
 
     /// <summary>Returns a shared cached portrait bitmap. Callers must release it with ReleasePortraitBitmap.</summary>
@@ -196,7 +213,10 @@ public sealed class BoundedDiskCachedWebImageLoader(
         });
     }
 
-    private async Task<Bitmap?> ProvideImageWithDecodeWidthAsync(string url, int? decodePixelWidth)
+    private async Task<Bitmap?> ProvideImageWithDecodeWidthAsync(
+        string url,
+        int? decodePixelWidth,
+        BitmapInterpolationMode interpolationMode)
     {
         if (LocalImageSourceHelper.TryGetEmbeddedCoverFilePath(url, out var embeddedTrackPath))
             return await GetEmbeddedCoverBitmapAsync(url, embeddedTrackPath!).ConfigureAwait(false);
@@ -204,14 +224,176 @@ public sealed class BoundedDiskCachedWebImageLoader(
         if (TryNormalizeRemoteUrl(url) is not { } remoteUrl)
             return await base.ProvideImageAsync(url, storageProvider: null).ConfigureAwait(false);
 
+        var coverKey = BuildCoverCacheKey(remoteUrl, decodePixelWidth, interpolationMode);
+        if (TryGetCoverBitmapFromCache(coverKey, out var cachedCover))
+            return cachedCover;
+
+        var decodeTask = GetOrCreateCoverDecodeTask(coverKey, remoteUrl, decodePixelWidth, interpolationMode);
+        try
+        {
+            return await decodeTask.ConfigureAwait(false);
+        }
+        finally
+        {
+            RemovePendingCoverDecode(coverKey, decodeTask);
+        }
+    }
+
+    private static string BuildCoverCacheKey(string remoteUrl, int? decodePixelWidth, BitmapInterpolationMode interpolationMode) =>
+        $"{remoteUrl}\n{(decodePixelWidth is > 0 ? decodePixelWidth.Value : 0)}\n{(int)interpolationMode}";
+
+    private bool TryGetCoverBitmapFromCache(string key, out Bitmap? bitmap)
+    {
+        lock (_sync)
+        {
+            if (_coverBitmaps.TryGetValue(key, out var entry))
+            {
+                _coverBitmapLru.Remove(entry.Node);
+                _coverBitmapLru.AddFirst(entry.Node);
+                bitmap = entry.Bitmap;
+                return true;
+            }
+        }
+
+        bitmap = null;
+        return false;
+    }
+
+    private Task<Bitmap?> GetOrCreateCoverDecodeTask(
+        string key,
+        string remoteUrl,
+        int? decodePixelWidth,
+        BitmapInterpolationMode interpolationMode)
+    {
+        lock (_sync)
+        {
+            if (_coverBitmaps.TryGetValue(key, out var existing))
+            {
+                _coverBitmapLru.Remove(existing.Node);
+                _coverBitmapLru.AddFirst(existing.Node);
+                return Task.FromResult<Bitmap?>(existing.Bitmap);
+            }
+
+            if (_pendingCoverDecodes.TryGetValue(key, out var pending))
+                return pending;
+
+            var task = LoadAndCacheCoverBitmapAsync(key, remoteUrl, decodePixelWidth, interpolationMode);
+            _pendingCoverDecodes[key] = task;
+            return task;
+        }
+    }
+
+    private async Task<Bitmap?> LoadAndCacheCoverBitmapAsync(
+        string key,
+        string remoteUrl,
+        int? decodePixelWidth,
+        BitmapInterpolationMode interpolationMode)
+    {
         var bytes = await GetExternalImageBytesAsync(remoteUrl).ConfigureAwait(false);
-        if (bytes is not { Length: > 0 })
+        if (bytes is not { Length: > 0 } || Volatile.Read(ref _disposed))
             return null;
 
+        // Keep bitmap decoding off the UI thread and cap concurrent decodes during fast scroll.
+        Bitmap? decoded;
+        await _decodeGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _disposed))
+                return null;
+            if (TryGetCoverBitmapFromCache(key, out var racedCached))
+                return racedCached;
+
+            decoded = await Task.Run(() => DecodeBitmap(bytes, decodePixelWidth, interpolationMode)).ConfigureAwait(false);
+        }
+        finally
+        {
+            _decodeGate.Release();
+        }
+
+        if (decoded is null)
+            return null;
+
+        // Share decoded cover bitmaps across recycled list containers and duplicate views.
+        // Never synchronously dispose evicted entries here: live Image controls may still
+        // reference them without a release callback; let GC/finalizer collect unreferenced bitmaps.
+        Bitmap? result;
+        Bitmap? unsharedToDispose = null;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                result = null;
+                unsharedToDispose = decoded;
+            }
+            else if (_coverBitmaps.TryGetValue(key, out var existing))
+            {
+                _coverBitmapLru.Remove(existing.Node);
+                _coverBitmapLru.AddFirst(existing.Node);
+                result = existing.Bitmap;
+                unsharedToDispose = decoded;
+            }
+            else
+            {
+                var size = (long)decoded.PixelSize.Width * decoded.PixelSize.Height * 4;
+                if (size <= DefaultDecodedCoverCacheBytes)
+                {
+                    var node = new LinkedListNode<string>(key);
+                    _coverBitmaps[key] = new CoverBitmapEntry(decoded, size, node);
+                    _coverBitmapLru.AddFirst(node);
+                    _coverBitmapBytes += size;
+                    TrimCoverBitmapCache();
+                }
+
+                result = decoded;
+            }
+        }
+
+        if (unsharedToDispose is not null)
+            DisposeBitmapsInBackground([unsharedToDispose]);
+
+        return result;
+    }
+
+    private void TrimCoverBitmapCache()
+    {
+        while (_coverBitmaps.Count > DefaultDecodedCoverMaxEntries || _coverBitmapBytes > DefaultDecodedCoverCacheBytes)
+        {
+            var node = _coverBitmapLru.Last;
+            if (node is null)
+                return;
+
+            if (_coverBitmaps.Remove(node.Value, out var removed))
+                _coverBitmapBytes -= removed.Size;
+
+            _coverBitmapLru.RemoveLast();
+        }
+    }
+
+    private void RemovePendingCoverDecode(string key, Task<Bitmap?> decodeTask)
+    {
+        lock (_sync)
+        {
+            if (_pendingCoverDecodes.TryGetValue(key, out var current) && ReferenceEquals(current, decodeTask))
+                _pendingCoverDecodes.Remove(key);
+        }
+    }
+
+    private static Bitmap DecodeBitmap(byte[] bytes, int? decodePixelWidth, BitmapInterpolationMode interpolationMode)
+    {
+        if (decodePixelWidth is > 0)
+        {
+            var targetWidth = decodePixelWidth.Value;
+            using var headerStream = new MemoryStream(bytes, writable: false);
+            using var codec = SKCodec.Create(headerStream);
+            if (codec is not null && codec.Info.Width > targetWidth)
+            {
+                using var decodeStream = new MemoryStream(bytes, writable: false);
+                return Bitmap.DecodeToWidth(decodeStream, targetWidth, interpolationMode);
+            }
+        }
+
         using var stream = new MemoryStream(bytes, writable: false);
-        return decodePixelWidth is > 0
-            ? Bitmap.DecodeToWidth(stream, decodePixelWidth.Value, BitmapInterpolationMode.HighQuality)
-            : new Bitmap(stream);
+        return new Bitmap(stream);
     }
 
     private async Task<Bitmap?> GetEmbeddedCoverBitmapAsync(string sourceKey, string trackPath)
@@ -495,6 +677,46 @@ public sealed class BoundedDiskCachedWebImageLoader(
         return ResizeKugouCover(playback, fallback: false) ?? playback;
     }
 
+    /// <summary>
+    /// Attaches a local decode-width hint for remote list/card thumbnails without changing
+    /// the underlying remote URL or memory/disk cache key.
+    /// </summary>
+    public static string? ForThumbnailCover(string? source, int decodePixelWidth = DefaultThumbnailDecodeWidth)
+    {
+        if (string.IsNullOrWhiteSpace(source))
+            return source;
+
+        var trimmed = source.Trim();
+        if (trimmed.StartsWith(ThumbnailDecodePrefix, StringComparison.Ordinal))
+            return trimmed;
+
+        if (TryNormalizeRemoteUrl(trimmed) is null)
+            return source;
+
+        var clamped = Math.Clamp(decodePixelWidth, 32, MaxPortraitDecodeWidth);
+        return $"{ThumbnailDecodePrefix}{clamped}|{trimmed}";
+    }
+
+    private static bool TryUnwrapThumbnailSource(string? source, out string innerUrl, out int decodePixelWidth)
+    {
+        innerUrl = string.Empty;
+        decodePixelWidth = 0;
+        if (string.IsNullOrEmpty(source) || !source.StartsWith(ThumbnailDecodePrefix, StringComparison.Ordinal))
+            return false;
+
+        var separator = source.IndexOf('|', ThumbnailDecodePrefix.Length);
+        if (separator <= ThumbnailDecodePrefix.Length || separator + 1 >= source.Length)
+            return false;
+
+        if (!int.TryParse(source.AsSpan(ThumbnailDecodePrefix.Length, separator - ThumbnailDecodePrefix.Length),
+                out var width) || width <= 0)
+            return false;
+
+        innerUrl = source[(separator + 1)..];
+        decodePixelWidth = Math.Clamp(width, 32, MaxPortraitDecodeWidth);
+        return true;
+    }
+
     private static string? ResizeKugouCover(string? source, bool fallback)
     {
         const string prefix = "/stdmusic/";
@@ -733,6 +955,10 @@ public sealed class BoundedDiskCachedWebImageLoader(
                 _decodedBitmaps.Clear();
                 _decodedBitmapLru.Clear();
                 _decodedBitmapBytes = 0;
+                _coverBitmaps.Clear();
+                _coverBitmapLru.Clear();
+                _coverBitmapBytes = 0;
+                _pendingCoverDecodes.Clear();
                 _pendingLoads.Clear();
                 _leastRecentlyUsed.Clear();
                 _memoryBytes = 0;
@@ -745,6 +971,8 @@ public sealed class BoundedDiskCachedWebImageLoader(
     }
 
     private sealed record CacheEntry(byte[] Bytes, long Size, LinkedListNode<string> Node);
+
+    private sealed record CoverBitmapEntry(Bitmap Bitmap, long Size, LinkedListNode<string> Node);
 
     private sealed class DecodedBitmapEntry(Bitmap bitmap, long size, LinkedListNode<string> node)
     {

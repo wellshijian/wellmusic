@@ -36,7 +36,7 @@ public sealed class MobileNavigationService : INavigationService, IDisposable
     private IReadOnlyList<PageViewModelBase> _tabs = [];
     private VelaNavigationStack? _stack;
     private PageViewModelBase? _observed;
-    internal bool IsImmersive => CurrentPage is PlaylistPage or OnlineCollectionDetailViewModel or SingerViewModel;
+    internal bool IsImmersive => CurrentPage is PlaylistPage or OnlineCollectionDetailViewModel or SingerViewModel or DailyRecommendViewModel;
 
     public int SelectedTabIndex { get; private set; }
     public PageViewModelBase? CurrentPage => CanGoBack ? _details[^1].Page : _tabs.ElementAtOrDefault(SelectedTabIndex);
@@ -118,7 +118,7 @@ public sealed class MobileNavigationService : INavigationService, IDisposable
     {
         if (page is PlaylistPage playlist)
             return new MobileCollectionDetailView { DataContext = playlist.Source };
-        if (page is OnlineCollectionDetailViewModel or SingerViewModel)
+        if (page is OnlineCollectionDetailViewModel or SingerViewModel or DailyRecommendViewModel)
             return MobileViewLocator.Create(page);
         if (page is MobilePage { Model: LoginViewModel } login)
             return MobileViewLocator.Create(login.Model);
@@ -240,6 +240,8 @@ public sealed class MobileNavigationService : INavigationService, IDisposable
             }
             if (entry.Page is MobilePage { Model: LoginViewModel login })
                 login.StopQrPolling();
+            if (entry.Page is KaMusic.Mobile.ViewModels.MobileMultiPlatformDailyViewModel localDaily)
+                localDaily.StopQrPolling();
             if (entry.Page is MobilePage { Model: SearchViewModel search })
                 search.IsOpen = false;
             if (entry.Transient)
