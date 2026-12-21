@@ -5,7 +5,7 @@
         <AssemblyName>wellmusic-cli</AssemblyName>
         <RootNamespace>KaMusic.Cli</RootNamespace>
         <Product>WELL MUSIC CLI</Product>
-        <Version>5.1.5</Version>
+        <Version>5.1.6</Version>
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>

@@ -2,6 +2,7 @@ using Android;
 using Android.App;
 using Android.Content;
 using Android.Content.PM;
+using Android.Media.Session;
 using Android.OS;
 using Android.Provider;
 using Android.Views;
@@ -25,17 +26,48 @@ internal sealed class AndroidPlatformServices : IMobilePlatformServices
     // result in the process scope and resolve the resumed activity only on the UI thread.
     private const int PermissionCode = 4601, PickerCode = 4602;
     private MainActivity? _activity;
+    private MediaSession.Token? _mediaSessionToken;
     private WeakReference<MainActivity>? _requestOwner;
     private TaskCompletionSource<bool>? _permission;
     private TaskCompletionSource<Intent?>? _picker;
     private AlertDialog? _sourceDialog;
     private bool _notificationsRequested;
+    private volatile bool _isScreenInteractive = true;
 
     public string DataDirectory => Path.Combine(Application.Context.FilesDir!.AbsolutePath, "kugou");
     public string CacheDirectory => Path.Combine(Application.Context.CacheDir!.AbsolutePath, "kugou");
     public string AppVersion { get; } = ReadVersion();
     public IReadOnlyList<string> SupportedAbis => Build.SupportedAbis?.ToArray() ?? [];
     public bool CanInstallUpdates => true;
+    public bool SupportsFloatingLyrics => true;
+    public bool IsFloatingLyricsEnabled => AndroidFloatingLyricService.Instance.IsEnabled;
+    public bool IsFloatingLyricsOverlayActive => AndroidFloatingLyricService.Instance.IsOverlayActive;
+    public bool IsFloatingLyricsLocked => AndroidFloatingLyricService.Instance.IsLocked;
+    public bool IsFloatingLyricsTranslationVisible => AndroidFloatingLyricService.Instance.ShowTranslation;
+    public float FloatingLyricsFontSizeSp => AndroidFloatingLyricService.Instance.FontSizeSp;
+    public bool IsScreenInteractive => _isScreenInteractive;
+    public event Action? FloatingLyricsStateChanged
+    {
+        add => AndroidFloatingLyricService.Instance.StateChanged += value;
+        remove => AndroidFloatingLyricService.Instance.StateChanged -= value;
+    }
+    public event Action<bool>? ScreenInteractiveChanged;
+
+    internal void UpdateScreenInteractive(bool interactive)
+    {
+        AndroidFloatingLyricService.Instance.SetScreenInteractive(interactive);
+        if (_isScreenInteractive == interactive)
+            return;
+        _isScreenInteractive = interactive;
+        ScreenInteractiveChanged?.Invoke(interactive);
+    }
+
+    internal MainActivity? CurrentActivity => _activity;
+
+    public bool SetFloatingLyricsEnabled(bool enabled) => AndroidFloatingLyricService.Instance.SetEnabled(enabled);
+    public void SetFloatingLyricsLocked(bool locked) => AndroidFloatingLyricService.Instance.SetLocked(locked);
+    public void SetFloatingLyricsTranslationVisible(bool visible) => AndroidFloatingLyricService.Instance.SetShowTranslation(visible);
+    public void SetFloatingLyricsFontSizeSp(float fontSizeSp) => AndroidFloatingLyricService.Instance.SetFontSizeSp(fontSizeSp);
 
     private static string ReadVersion()
     {
@@ -119,8 +151,15 @@ internal sealed class AndroidPlatformServices : IMobilePlatformServices
     internal void Attach(MainActivity activity)
     {
         _activity = activity;
+        activity.AttachMediaSession(_mediaSessionToken ?? AndroidSystemMediaSessionService.Current?.Token);
         if (_picker != null || _permission != null)
             _requestOwner = new(activity);
+    }
+
+    internal void AttachMediaSession(MediaSession.Token? token)
+    {
+        _mediaSessionToken = token;
+        Dispatcher.UIThread.Post(() => _activity?.AttachMediaSession(token));
     }
 
     internal void Detach(MainActivity activity)
