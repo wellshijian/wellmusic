@@ -20,6 +20,8 @@ using KugouAvaloniaPlayer.Models;
 using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.Services.GlobalShortcutService;
 using SimpleAudio;
+using KaMusic.Core.Recommendations;
+using KaMusic.Core.History;
 
 namespace KugouAvaloniaPlayer.ViewModels;
 
@@ -489,7 +491,7 @@ public partial class SettingViewModel : PageViewModelBase
             var grade = await _cloudListeningSyncService.RefreshGradeInfoAsync();
             if (grade is { IsSuccess: true })
             {
-                var totalSeconds = grade.TotalListenSeconds ?? grade.DurationSeconds ?? 0;
+                var totalSeconds = grade.EffectiveListenSeconds ?? 0;
                 var duration = totalSeconds > 0 ? ListeningFormat.DurationText(totalSeconds * 1000L) : "";
                 GradeStatus = (grade.Grade, duration) switch
                 {

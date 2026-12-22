@@ -12,13 +12,14 @@ using KaMusic.LocalRec.Storage;
 using KuGou.Net.Abstractions.Models;
 using KuGou.Net.Clients;
 using KuGou.Net.Infrastructure.Http;
-using KuGou.Net.Protocol.Raw;
 using KuGou.Net.Protocol.Session;
 using KugouAvaloniaPlayer.Models;
 using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.ViewModels;
 using Microsoft.Extensions.Logging.Abstractions;
 using SkiaSharp;
+using KaMusic.Core.Recommendations;
+using KaMusic.Core.Radio;
 
 namespace KaMusic.Tests;
 
@@ -739,7 +740,7 @@ public sealed class LocalRecTests
 
         // RecommendClient uses ThrowingTransport: ANY accidental KuGou FM API call fails the test!
         var recommendClient = new RecommendClient(
-            new RawDiscoveryApi(new ThrowingTransport()),
+            new ThrowingTransport(),
             new KgSessionManager(new System.Net.CookieContainer()));
         using var fmService = new PersonalFmService(recommendClient, localRec, NullLogger<PersonalFmService>.Instance);
 

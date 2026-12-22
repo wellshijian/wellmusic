@@ -5,6 +5,8 @@ using Android.Provider;
 using KugouAvaloniaPlayer.Services;
 using Microsoft.Win32.SafeHandles;
 using Uri = Android.Net.Uri;
+using KaMusic.Core.Contracts;
+using KaMusic.Core.Playback;
 
 namespace KaMusic.Android.Services;
 

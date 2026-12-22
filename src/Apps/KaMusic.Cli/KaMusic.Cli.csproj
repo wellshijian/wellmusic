@@ -5,7 +5,7 @@
         <AssemblyName>wellmusic-cli</AssemblyName>
         <RootNamespace>KaMusic.Cli</RootNamespace>
         <Product>WELL MUSIC CLI</Product>
-        <Version>5.1.6</Version>
+        <Version>5.1.7</Version>
         <TargetFramework>net10.0</TargetFramework>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
@@ -29,6 +29,7 @@
         <PackageReference Include="SkiaSharp"/>
         <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies"/>
         <PackageReference Include="z440.atl.core"/>
+        <ProjectReference Include="..\..\Libraries\KaMusic.Core\KaMusic.Core.csproj"/>
         <ProjectReference Include="..\..\Libraries\SimpleAudio\SimpleAudio.csproj"/>
         <ProjectReference Include="..\..\Libraries\KuGou.Net\KuGou.Net.csproj"/>
         <ProjectReference Include="..\..\Libraries\KugouPlayer.ListeningHistory\KugouPlayer.ListeningHistory.csproj"/>

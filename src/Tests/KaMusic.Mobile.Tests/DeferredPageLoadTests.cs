@@ -7,7 +7,6 @@ using Avalonia.Threading;
 using CommunityToolkit.Mvvm.Messaging;
 using KuGou.Net.Clients;
 using KuGou.Net.Infrastructure.Http;
-using KuGou.Net.Protocol.Raw;
 using KuGou.Net.Protocol.Session;
 using KuGou.Net.Protocol.Transport;
 using KugouAvaloniaPlayer.Models;
@@ -15,6 +14,8 @@ using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.ViewModels;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
+using KaMusic.Core.Favorites;
+using KaMusic.Core.Radio;
 
 namespace KaMusic.Mobile.Tests;
 
@@ -138,7 +139,7 @@ public sealed class DeferredPageLoadTests : IDisposable
         var session = new KgSessionManager(new CookieContainer());
         session.Session.UserId = "42";
         session.Session.Token = "token";
-        var user = new UserClient(new RawUserApi(transport), session);
+        var user = new UserClient(transport, session);
         var messenger = new WeakReferenceMessenger();
         var cache = new UserCreatedPlaylistCacheService();
         using var library = new MyPlaylistsViewModel(user, null!, null!, null!, cache, null!, null!, null!,
@@ -168,7 +169,7 @@ public sealed class DeferredPageLoadTests : IDisposable
     public async Task RankConstructorStillLoadsByDefaultAndDefersOnlyWhenRequested()
     {
         var transport = new PageTransport();
-        var client = new RankClient(new RawRankApi(transport));
+        var client = new RankClient(transport);
         var desktop = new RankViewModel(client, null!, null!, NullLogger<RankViewModel>.Instance);
         Assert.Single(desktop.RankSections);
         var mobile = new RankViewModel(client, null!, null!, NullLogger<RankViewModel>.Instance,

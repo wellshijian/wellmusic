@@ -8,7 +8,6 @@ using KaMusic.Mobile.Services;
 using KuGou.Net.Abstractions;
 using KuGou.Net.Clients;
 using KuGou.Net.Infrastructure.Http;
-using KuGou.Net.Protocol.Raw;
 using KuGou.Net.Protocol.Session;
 using KuGou.Net.Protocol.Transport;
 using KugouAvaloniaPlayer.Models;
@@ -19,6 +18,7 @@ using ManagedBass;
 using Microsoft.Extensions.Logging.Abstractions;
 using SimpleAudio;
 using Xunit;
+using KaMusic.Core.Playback;
 
 namespace KaMusic.Mobile.Tests;
 
@@ -401,7 +401,7 @@ public sealed class PlayerReliabilityTests : IDisposable
         Assert.InRange(_vm.CurrentPositionSeconds, 6.99, 7.25);
         Assert.InRange(_audio.Player.GetPosition().TotalSeconds, 6.95, 7.5);
         Assert.Equal(2, _session.Preparations);
-        Assert.Equal(1, RecoveryAttempts(_vm));
+        Assert.Equal(1, _vm.RemoteRecovery.Attempts);
         Assert.Equal(AudioQuality.High, _vm.MusicQuality);
         Assert.Equal(AudioQuality.High, SettingsManager.Settings.MusicQuality);
         Assert.Equal([_song, _next], _vm.PlaybackQueue);
@@ -534,8 +534,8 @@ public sealed class PlayerReliabilityTests : IDisposable
         var session = new KgSessionManager(new CookieContainer());
         session.Session.UserId = "1";
         session.Session.Token = "token";
-        var user = new UserClient(new RawUserApi(transport), session);
-        var playlist = new PlaylistClient(new RawPlaylistApi(transport, NullLogger<RawPlaylistApi>.Instance), session);
+        var user = new UserClient(transport, session);
+        var playlist = new PlaylistClient(transport, session);
         Favorites(_vm) = new FavoritePlaylistService(user, playlist, session, null!, null!, null!, null!,
             NullLogger<FavoritePlaylistService>.Instance);
         return transport;
@@ -716,8 +716,6 @@ public sealed class PlayerReliabilityTests : IDisposable
     private static extern ref PlaybackGuard Guard(PlayerViewModel vm);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_lyricsLoadCancellation")]
     private static extern ref CancellationTokenSource? LyricsCancellation(PlayerViewModel vm);
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_remoteSourceRecoveryAttempts")]
-    private static extern ref int RecoveryAttempts(PlayerViewModel vm);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_playSongLock")]
     private static extern ref SemaphoreSlim PlayLock(PlayerViewModel vm);
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_playRequestVersion")]

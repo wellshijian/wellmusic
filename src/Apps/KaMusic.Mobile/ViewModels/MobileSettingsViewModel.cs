@@ -14,6 +14,7 @@ using Serilog;
 using SimpleAudio;
 using Vela.Avalonia;
 using Vela.Avalonia.Tokens;
+using KaMusic.Core.Playback;
 
 namespace KaMusic.Mobile.ViewModels;
 
@@ -407,9 +408,11 @@ public sealed partial class MobileSettingsViewModel : PageViewModelBase
 
     private void ApplySpatialEffects()
     {
-        _audio.SetReverbAmount(ReverbAmount / 100f);
-        _audio.SetReverbTime(ReverbTimeMs);
-        _audio.SetStereoWidth(StereoWidth / 100f);
+        _audio.ApplyProcessingProfile(
+            _audio.ProcessingProfile.WithSpatial(
+                stereoWidth: StereoWidth / 100f,
+                reverbAmount: ReverbAmount / 100f,
+                reverbTimeMs: ReverbTimeMs));
     }
 
     private void UpdateEffect(Action<float> setter, float value)

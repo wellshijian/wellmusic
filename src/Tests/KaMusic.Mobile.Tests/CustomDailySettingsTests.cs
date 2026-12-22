@@ -17,7 +17,6 @@ using KaMusic.Mobile.Views.Core;
 using KaMusic.Mobile.Views.Extended;
 using KuGou.Net.Clients;
 using KuGou.Net.Infrastructure.Http;
-using KuGou.Net.Protocol.Raw;
 using KuGou.Net.Protocol.Session;
 using KuGou.Net.Protocol.Transport;
 using KugouAvaloniaPlayer.Models;
@@ -25,6 +24,7 @@ using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.ViewModels;
 using Vela.Avalonia.Controls;
 using Xunit;
+using KaMusic.Core.Recommendations;
 
 namespace KaMusic.Mobile.Tests;
 
@@ -86,7 +86,7 @@ public sealed class CustomDailySettingsTests
         }));
         CustomDailyClient(host.Shell.DailyRecommend) = new CustomDailyRecommendClient(feedHttp, disposeClient: false);
         DailyDiscoveryClient(host.Shell.DailyRecommend) = new RecommendClient(
-            new RawDiscoveryApi(new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗曲"))),
+            new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗曲")),
             DailySessionManager(host.Shell.DailyRecommend));
 
         var settings = host.Settings;
@@ -239,7 +239,7 @@ public sealed class CustomDailySettingsTests
         var vm = host.Shell.DailyRecommend;
         CustomDailyClient(vm) = new CustomDailyRecommendClient(http, disposeClient: false);
         DailyDiscoveryClient(vm) = new RecommendClient(
-            new RawDiscoveryApi(new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗曲"))),
+            new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗曲")),
             DailySessionManager(vm));
 
         SettingsManager.Settings.CustomDailyRecommend = new CustomDailyRecommendSettings
@@ -291,7 +291,7 @@ public sealed class CustomDailySettingsTests
         var vm = host.Shell.DailyRecommend;
         CustomDailyClient(vm) = new CustomDailyRecommendClient(http, disposeClient: false);
         DailyDiscoveryClient(vm) = new RecommendClient(
-            new RawDiscoveryApi(new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗曲"))),
+            new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗曲")),
             DailySessionManager(vm));
 
         SettingsManager.Settings.CustomDailyRecommend = new CustomDailyRecommendSettings
@@ -337,7 +337,7 @@ public sealed class CustomDailySettingsTests
         var vm = host.Shell.DailyRecommend;
         CustomDailyClient(vm) = new CustomDailyRecommendClient(http, disposeClient: false);
         DailyDiscoveryClient(vm) = new RecommendClient(
-            new RawDiscoveryApi(new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗曲"))),
+            new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗曲")),
             DailySessionManager(vm));
 
         const string url = "https://example.invalid/sub/refresh-shrink/all.json";
@@ -394,7 +394,7 @@ public sealed class CustomDailySettingsTests
         DailyCache(vm).Remove(DailyRecommendCachePolicy.BuildNativeKey(DailySessionManager(vm).Session.UserId));
         CustomDailyClient(vm) = new CustomDailyRecommendClient(http, disposeClient: false);
         DailyDiscoveryClient(vm) = new RecommendClient(
-            new RawDiscoveryApi(new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗原生曲"))),
+            new StaticNativeTransport(BuildFeedJson("酷狗原生", "KG1", "酷狗原生曲")),
             DailySessionManager(vm));
 
         SettingsManager.Settings.CustomDailyRecommend = new CustomDailyRecommendSettings

@@ -23,7 +23,6 @@ using AvaloniaSilkEffects.Sonnet;
 using AvaloniaSilkEffects.Tempera;
 using KuGou.Net.Clients;
 using KuGou.Net.Infrastructure.Http;
-using KuGou.Net.Protocol.Raw;
 using KuGou.Net.Protocol.Session;
 using KuGou.Net.Protocol.Transport;
 using KugouAvaloniaPlayer.Controls;
@@ -69,7 +68,7 @@ public sealed class PlayerViewsTests
     [AvaloniaFact]
     public void QueuedArtworkPrewarmSkipsADetachedView()
     {
-        using var asset = AssetLoader.Open(new Uri("avares://KaMusic.AppCore/Assets/LikeList.jpg"));
+        using var asset = AssetLoader.Open(new Uri("avares://KaMusic.AvaloniaCore/Assets/LikeList.jpg"));
         using var cover = new Bitmap(asset);
         using var host = new Host();
         host.SetTrack();
@@ -942,7 +941,7 @@ public sealed class PlayerViewsTests
         var song = host.SetTrack();
         Assert.False(host.Sheet.IsExpanded);
         Assert.Null(host.Sheet.ExpandedContent);
-        song.Cover = "avares://KaMusic.AppCore/Assets/LikeList.jpg";
+        song.Cover = "avares://KaMusic.AvaloniaCore/Assets/LikeList.jpg";
         await host.WaitForArtworkAsync(host.View.TrackCover);
         var backdrop = Assert.Single(host.Expanded.GetVisualDescendants().OfType<AmbientCover>());
         for (var i = 0; i < 100 && backdrop.Source == null; i++)
@@ -1173,7 +1172,7 @@ public sealed class PlayerViewsTests
         previous.CardId = 2;
         discover.SelectTopCardCommand.Execute(previous);
         var transport = new ChannelTransport();
-        DiscoveryClient(discover) = new RecommendClient(new RawDiscoveryApi(transport), SessionManager(daily));
+        DiscoveryClient(discover) = new RecommendClient(transport, SessionManager(daily));
 
         var start = host.Center(fm.Get<Border>("FmArtworkFrame"));
         using var finger = host.Window.TouchBegin(start);

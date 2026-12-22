@@ -4,12 +4,12 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using KuGou.Net.Clients;
 using KuGou.Net.Infrastructure.Http;
-using KuGou.Net.Protocol.Raw;
 using KuGou.Net.Protocol.Session;
 using KuGou.Net.Protocol.Transport;
 using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.ViewModels;
 using Microsoft.Extensions.Logging.Abstractions;
+using KaMusic.Core.Favorites;
 
 namespace KaMusic.Tests;
 
@@ -30,8 +30,8 @@ public sealed class FavoritePlaylistServiceTests : IDisposable
         AppStoragePaths.Configure(_root, Path.Combine(_root, "cache"));
         _session.Session.UserId = "1";
         _session.Session.Token = "token";
-        var user = new UserClient(new RawUserApi(_transport), _session);
-        var playlist = new PlaylistClient(new RawPlaylistApi(_transport, NullLogger<RawPlaylistApi>.Instance), _session);
+        var user = new UserClient(_transport, _session);
+        var playlist = new PlaylistClient(_transport, _session);
         _service = new FavoritePlaylistService(user, playlist, _session, null!, null!, null!, null!,
             NullLogger<FavoritePlaylistService>.Instance);
         RetryDelay(_service) = TimeSpan.Zero;
