@@ -23,23 +23,23 @@ public sealed class AppUpdateService(
     ILogger<AppUpdateService> logger) : IAppUpdateService
 {
     private const string GitHubRepositoryUrl = "https://github.com/wellshijian/wellmusic";
-    private const string AcceleratedReleaseBaseUrl = "https://github.com/wellshijian/wellmusic/releases/latest/download/";
+    private const string CloudflareR2ReleaseBaseUrl = "https://update.kamusic.org/desktop/";
+    private int _isRestartingForUpdate;
 
     public async Task<UpdateCheckResult> CheckForUpdatesAsync(bool showNoUpdateToast = false)
     {
         try
         {
-            var mirrorDownloader = new GitHubMirrorDownloader(logger);
             var candidates = new[]
             {
                 new UpdateSourceCandidate(
-                    "国内高速加速",
-                    new UpdateManager(new SimpleWebSource(AcceleratedReleaseBaseUrl, mirrorDownloader)),
-                    Priority: 1),
+                    "GitHub",
+                    new UpdateManager(new GithubSource(GitHubRepositoryUrl, null, false)),
+                    Priority: 0),
                 new UpdateSourceCandidate(
-                    "GitHub 官方源",
-                    new UpdateManager(new GithubSource(GitHubRepositoryUrl, null, false, mirrorDownloader)),
-                    Priority: 0)
+                    "Cloudflare R2",
+                    new UpdateManager(new SimpleWebSource(CloudflareR2ReleaseBaseUrl)),
+                    Priority: 1)
             };
 
             if (!candidates[0].UpdateManager.IsInstalled)
