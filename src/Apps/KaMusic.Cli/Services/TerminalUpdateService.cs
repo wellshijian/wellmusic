@@ -3,10 +3,18 @@ using System.Text.Json;
 
 namespace KaMusic.Cli.Services;
 
+internal enum CliInstallSource
+{
+    Standalone,
+    NpmWrapper,
+    NpmDirect
+}
+
 // 检测 GitHub Releases 最新版本（内置国内加速镜像自动切换），并提供版本比对与状态文案。
 internal sealed class TerminalUpdateService
 {
     public const int UpdateExitCode = 42;
+    public const string ReleasesUrl = "https://github.com/wellshijian/wellmusic/releases";
 
     private static readonly string[] CheckUrls =
     [
@@ -18,14 +26,10 @@ internal sealed class TerminalUpdateService
         "https://api.github.com/repos/wellshijian/wellmusic/releases/latest"
     ];
 
-    private readonly HttpClient _http = new()
-    {
-        Timeout = TimeSpan.FromSeconds(6)
-    };
+    private static readonly HttpClient SharedHttp = CreateHttpClient();
 
     public TerminalUpdateService()
     {
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("WELL-MUSIC-CLI/1.0");
         CurrentVersion = ResolveCurrentVersion();
     }
 
@@ -33,6 +37,7 @@ internal sealed class TerminalUpdateService
     public string? LatestVersion { get; private set; }
     public bool HasUpdate { get; private set; }
     public bool IsChecking { get; private set; }
+    public bool SupportsInPlaceNpmUpdate => false;
 
     public string DisplayValue =>
         IsChecking
@@ -48,6 +53,32 @@ internal sealed class TerminalUpdateService
             ? $"按 Enter 或快捷键 U 打开 v{LatestVersion} 发布页面"
             : "按 Enter 或快捷键 U 检查最新发行版本";
 
+    private static HttpClient CreateHttpClient()
+    {
+        var client = new HttpClient
+        {
+            Timeout = TimeSpan.FromSeconds(6)
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("WELL-MUSIC-CLI/1.0");
+        return client;
+    }
+
+    public static CliInstallSource DetectInstallSource(string? npmWrapperEnv = null, string? processPath = null)
+    {
+        if (string.Equals(npmWrapperEnv, "1", StringComparison.Ordinal))
+        {
+            return CliInstallSource.NpmWrapper;
+        }
+
+        var path = processPath ?? Environment.ProcessPath ?? string.Empty;
+        if (path.Contains("node_modules", StringComparison.OrdinalIgnoreCase))
+        {
+            return CliInstallSource.NpmDirect;
+        }
+
+        return CliInstallSource.Standalone;
+    }
+
     public async Task<(bool HasUpdate, string Message)> CheckForUpdateAsync(CancellationToken ct = default)
     {
         if (IsChecking)
@@ -62,7 +93,7 @@ internal sealed class TerminalUpdateService
             {
                 try
                 {
-                    using var resp = await _http.GetAsync(url, ct);
+                    using var resp = await SharedHttp.GetAsync(url, ct);
                     if (!resp.IsSuccessStatusCode)
                     {
                         continue;
@@ -146,19 +177,85 @@ internal sealed class TerminalUpdateService
 
     internal static int CompareSemVer(string a, string b)
     {
-        var pa = NormalizeVersion(a).Split('-', 2)[0].Split('.');
-        var pb = NormalizeVersion(b).Split('-', 2)[0].Split('.');
-        var len = Math.Max(pa.Length, pb.Length);
+        var (coreA, preA) = SplitSemVer(a);
+        var (coreB, preB) = SplitSemVer(b);
+
+        var len = Math.Max(coreA.Length, coreB.Length);
         for (var i = 0; i < len; i++)
         {
-            var va = i < pa.Length && int.TryParse(pa[i], out var na) ? na : 0;
-            var vb = i < pb.Length && int.TryParse(pb[i], out var nb) ? nb : 0;
+            var va = i < coreA.Length && int.TryParse(coreA[i], out var na) ? na : 0;
+            var vb = i < coreB.Length && int.TryParse(coreB[i], out var nb) ? nb : 0;
             if (va != vb)
             {
                 return va.CompareTo(vb);
             }
         }
 
+        if (preA.Length == 0 && preB.Length == 0)
+        {
+            return 0;
+        }
+
+        if (preA.Length == 0)
+        {
+            return 1;
+        }
+
+        if (preB.Length == 0)
+        {
+            return -1;
+        }
+
+        var preLen = Math.Max(preA.Length, preB.Length);
+        for (var i = 0; i < preLen; i++)
+        {
+            if (i >= preA.Length)
+            {
+                return -1;
+            }
+
+            if (i >= preB.Length)
+            {
+                return 1;
+            }
+
+            var idA = preA[i];
+            var idB = preB[i];
+            var numA = int.TryParse(idA, out var parsedA);
+            var numB = int.TryParse(idB, out var parsedB);
+            if (numA && numB)
+            {
+                if (parsedA != parsedB)
+                {
+                    return parsedA.CompareTo(parsedB);
+                }
+            }
+            else if (numA != numB)
+            {
+                return numA ? -1 : 1;
+            }
+            else
+            {
+                var cmp = string.CompareOrdinal(idA, idB);
+                if (cmp != 0)
+                {
+                    return cmp;
+                }
+            }
+        }
+
         return 0;
+    }
+
+    private static (string[] Core, string[] PreRelease) SplitSemVer(string raw)
+    {
+        var normalized = NormalizeVersion(raw);
+        var dashIdx = normalized.IndexOf('-');
+        if (dashIdx < 0)
+        {
+            return (normalized.Split('.'), []);
+        }
+
+        return (normalized[..dashIdx].Split('.'), normalized[(dashIdx + 1)..].Split('.'));
     }
 }
