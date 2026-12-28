@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Notifications;
 using Avalonia.Data.Converters;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
@@ -9,6 +10,7 @@ using KuGou.Net.Abstractions.Models;
 using KugouAvaloniaPlayer.Models;
 using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.ViewModels;
+using Serilog;
 
 namespace KaMusic.Mobile.Views.Core;
 
@@ -57,6 +59,12 @@ public partial class MobileDiscoverView : UserControl
     {
         DisconnectDailySource();
         base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnErrorBannerRetry(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is DiscoverViewModel vm)
+            vm.ClearLoadError();
     }
 
     private void ConnectDailySource()
@@ -180,17 +188,35 @@ public partial class MobileDiscoverView : UserControl
 
     private async void OpenFm(object? sender, RoutedEventArgs e)
     {
-        if (this.FindAncestorOfType<MobileMainView>() is not { } view)
-            return;
-
-        if (ForYou.DataContext is DailyRecommendViewModel { IsHomeHeartbeatMode: true } daily)
+        MobileMainView? view = null;
+        try
         {
-            if (await daily.StartOrResumeHomeHeartbeatAsync() && view.Shell.HasActiveTrack)
-                view.Shell.OpenNowPlayingCommand.Execute(null);
-            return;
-        }
+            if (this.FindAncestorOfType<MobileMainView>() is not { } mainView)
+                return;
+            view = mainView;
 
-        view.Shell.SelectedTabIndex = 1;
+            if (ForYou.DataContext is DailyRecommendViewModel { IsHomeHeartbeatMode: true } daily)
+            {
+                if (await daily.StartOrResumeHomeHeartbeatAsync() && view.Shell.HasActiveTrack)
+                    view.Shell.OpenNowPlayingCommand.Execute(null);
+                return;
+            }
+
+            view.Shell.SelectedTabIndex = 1;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "打开首页电台或心动模式失败");
+            view?.Shell.ToastManager.CreateToast()
+                .OfType(NotificationType.Error)
+                .WithTitle("启动心动模式失败")
+                .WithContent(string.IsNullOrWhiteSpace(ex.Message) ? "请稍后重试" : ex.Message)
+                .Dismiss().After(TimeSpan.FromSeconds(3))
+                .Queue();
+        }
     }
 
     private void OpenProfile(object? sender, RoutedEventArgs e)

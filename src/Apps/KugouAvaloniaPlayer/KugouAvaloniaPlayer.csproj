@@ -10,12 +10,11 @@
         <Title>WELL MUSIC</Title>
         <Authors>WELL</Authors>
         <Company>WELL</Company>
-        <Nullable>enable</Nullable>
         <ApplicationManifest>app.manifest</ApplicationManifest>
         <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
         <ApplicationIcon>Assets\wellmusic.ico</ApplicationIcon>
 
-        <Version Condition="'$(BUILD_VERSION)' == ''">5.2.3</Version>
+        <Version Condition="'$(BUILD_VERSION)' == ''">5.2.11</Version>
         <Version Condition="'$(BUILD_VERSION)' != ''">$(BUILD_VERSION)</Version>
 
         <PublishTrimmed>true</PublishTrimmed>
@@ -65,7 +64,7 @@
         <AvaloniaResource Include="Assets\**" Exclude="Assets\**\*.svg;Assets\Test.ico"/>
         <!-- Preserve the original avares paths for saved covers and desktop XAML. -->
         <AvaloniaResource Include="../../Libraries/KaMusic.AvaloniaCore/Assets/*" Link="Assets/%(Filename)%(Extension)" />
-        <EmbeddedResource Include="Shaders\SukiAmbientBubble.sksl" />
+        <EmbeddedResource Include="../../Libraries/KaMusic.AvaloniaCore/Assets/Shaders/SukiAmbientBubble.sksl" Link="Shaders/SukiAmbientBubble.sksl" />
     </ItemGroup>
 
     <ItemGroup>
@@ -73,7 +72,6 @@
         <PackageReference Include="Avalonia" />
         <PackageReference Include="Avalonia.Controls.ItemsRepeater" />
         <PackageReference Include="Avalonia.Desktop" />
-        <PackageReference Include="Avalonia.Themes.Fluent" />
         <PackageReference Include="Avalonia.Fonts.Inter" />
         <!--Condition below is needed to remove Avalonia.Diagnostics package from build output in Release configuration.-->
         <PackageReference Include="AvaloniaUI.DiagnosticsSupport">
@@ -83,9 +81,8 @@
         <PackageReference Include="CommunityToolkit.Mvvm"/>
         <PackageReference Include="MemoryPack" />
         <PackageReference Include="Microsoft.Data.Sqlite" Condition="'$(UseSystemSqlite)' != 'true'" />
-        <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Condition="'$(UseSystemSqlite)' != 'true'" />
+        <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Condition="'$(UseSystemSqlite)' != 'true'" />
         <PackageReference Include="Microsoft.Data.Sqlite.Core" Condition="'$(UseSystemSqlite)' == 'true'" />
-        <PackageReference Include="SQLitePCLRaw.bundle_sqlite3" Condition="'$(UseSystemSqlite)' == 'true'" />
         <!-- Keep the system SQLite provider explicitly versioned. -->
         <PackageReference Include="SQLitePCLRaw.provider.sqlite3" Condition="'$(UseSystemSqlite)' == 'true'" />
         <PackageReference Include="Pure.DI">

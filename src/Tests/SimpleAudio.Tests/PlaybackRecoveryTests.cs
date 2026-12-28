@@ -16,13 +16,14 @@ public sealed class PlaybackRecoveryTests : IDisposable
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         player.PlaybackEnded += () => ended.TrySetResult();
         var wave = SilentWave();
-        Assert.True(player.Load(wave, wave.Length, "silence.wav"), player.LastErrorDetail);
+        Assert.True(player.Load(wave, wave.Length, "silence.wav", useUnbuffered: true), player.LastErrorDetail);
         player.SetPosition(0.95);
         Assert.True(player.Play(), player.LastErrorDetail);
         await ended.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.False(player.TryRecoverPlayback(resumePlayback: true));
         Assert.False(player.TryRecoverActivePlayback());
+        Assert.True(SpinWait.SpinUntil(() => player.IsStopped, 500));
         Assert.True(player.IsStopped);
         player.SetPosition(TimeSpan.Zero);
         Assert.True(player.TryRecoverPlayback(resumePlayback: true));
@@ -63,7 +64,7 @@ public sealed class PlaybackRecoveryTests : IDisposable
         using var player = new DualTrackAudioPlayer();
         var first = SilentWave();
         var second = SilentWave();
-        Assert.True(player.Load(first, first.Length, "first.wav"));
+        Assert.True(player.Load(first, first.Length, "first.wav", useUnbuffered: true));
         var outgoing = ActiveDeck(player);
         var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         outgoing.PlaybackEnded += () => ended.TrySetResult();
@@ -78,6 +79,7 @@ public sealed class PlaybackRecoveryTests : IDisposable
         Assert.False(activeEnded);
         Assert.True(player.IsCrossfading);
         Assert.True(player.TryRecoverPlayback());
+        Assert.True(SpinWait.SpinUntil(() => outgoing.IsStopped, 500));
         Assert.True(outgoing.IsStopped);
         player.Pause();
         Assert.True(player.Play());
@@ -92,7 +94,7 @@ public sealed class PlaybackRecoveryTests : IDisposable
         var first = SilentWave();
         var second = SilentWave();
         player.SetSurround(true);
-        Assert.True(player.Load(first, first.Length, "first.wav"));
+        Assert.True(player.Load(first, first.Length, "first.wav", useUnbuffered: true));
         var outgoing = ActiveDeck(player);
         Assert.True(player.Play());
         Assert.True(player.PrepareNext(second, second.Length, "second.wav"));

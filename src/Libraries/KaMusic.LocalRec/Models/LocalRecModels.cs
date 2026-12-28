@@ -62,6 +62,10 @@ public sealed record SourceTrack
         }
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage(
+        "Security",
+        "CA5350:Do Not Use Weak Cryptographic Algorithms",
+        Justification = "Non-cryptographic cache key digest preserved as SHA-1 for compatibility with existing LocalRecStore rows.")]
     public string CacheKeyHash => Convert.ToHexStringLower(SHA1.HashData(Encoding.UTF8.GetBytes(CacheKey)));
 }
 
@@ -153,6 +157,33 @@ public sealed class CooldownDayRecord
 
     [JsonPropertyName("hashes")]
     public List<string> Hashes { get; set; } = [];
+}
+
+public sealed class HeartbeatRecentEntry
+{
+    [JsonPropertyName("id")]
+    public string SourceId { get; set; } = string.Empty;
+
+    [JsonPropertyName("ts")]
+    public long LastEmittedUnix { get; set; }
+}
+
+public sealed class ResolvedKuGouAuthor
+{
+    [JsonPropertyName("id")]
+    public long AuthorId { get; set; }
+
+    [JsonPropertyName("name")]
+    public string AuthorName { get; set; } = string.Empty;
+}
+
+public sealed class ArtistAliasCacheEntry
+{
+    [JsonPropertyName("cached_at")]
+    public long CachedAtUnix { get; set; }
+
+    [JsonPropertyName("authors")]
+    public List<ResolvedKuGouAuthor> Authors { get; set; } = [];
 }
 
 public sealed record LocalRecProgress(

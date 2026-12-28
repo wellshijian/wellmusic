@@ -34,6 +34,12 @@ public partial class MobileDailyRecommendView : UserControl
         UpdateEditorialDate();
     }
 
+    private void OnErrorBannerRetry(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is DailyRecommendViewModel vm)
+            vm.ClearLoadError();
+    }
+
     private void UpdateEditorialDate()
     {
         var now = DateTime.Now;

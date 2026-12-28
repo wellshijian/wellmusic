@@ -19,11 +19,13 @@ using KaMusic.Core.Favorites;
 
 namespace KugouAvaloniaPlayer.ViewModels;
 
-public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
+public partial class MyPlaylistsViewModel : PageViewModelBase, IDetailLoadErrorState, IDisposable
 {
     private const string DefaultSortText = "默认排序";
     private const string ArtistSortText = "按歌手排序";
     private const string AlbumSortText = "按专辑排序";
+    private const string DefaultDetailLoadErrorTitle = "歌曲列表加载失败";
+    private const string DefaultDetailLoadErrorMessage = "请检查网络连接后重试";
     private const int UserPlaylistPageSize = 100;
     private const int PlaylistSongPageSize = 200;
     private const int MaxUserPlaylistPages = 200;
@@ -41,6 +43,7 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
     private readonly AlbumClient _albumClient;
     private readonly PlaylistClient _playlistClient;
     private readonly IKugouToastManager _toastManager;
+    private readonly IKugouDialogManager _dialogManager;
     private readonly UserClient _userClient;
 
     private int _currentPage = 1;
@@ -62,6 +65,15 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
     [ObservableProperty]
     public partial bool IsShowingSongs { get; set; }
 
+    [ObservableProperty]
+    public partial bool HasDetailLoadError { get; set; }
+
+    [ObservableProperty]
+    public partial string DetailLoadErrorTitle { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string DetailLoadErrorMessage { get; set; } = string.Empty;
+
     private CancellationTokenSource? _refreshPlaylistsCts;
     private bool _isDisposed;
     private readonly List<SongItem> _selectedPlaylistSongsDefaultOrder = new();
@@ -80,6 +92,7 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
         FavoritePlaylistService favoritePlaylistService,
         UserCreatedPlaylistCacheService userCreatedPlaylistCacheService,
         IKugouToastManager toastManager,
+        IKugouDialogManager dialogManager,
         ICreatePlaylistDialogService createPlaylistDialogService,
         IExternalPlaylistImportService externalPlaylistImportService,
         INavigationService navigationService,
@@ -93,6 +106,7 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
         _favoritePlaylistService = favoritePlaylistService;
         _userCreatedPlaylistCacheService = userCreatedPlaylistCacheService;
         _toastManager = toastManager;
+        _dialogManager = dialogManager;
         _createPlaylistDialogService = createPlaylistDialogService;
         _externalPlaylistImportService = externalPlaylistImportService;
         _navigationService = navigationService;
@@ -155,10 +169,36 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
         ApplySongSort();
     }
 
+    public void ClearDetailLoadError()
+    {
+        HasDetailLoadError = false;
+        DetailLoadErrorTitle = string.Empty;
+        DetailLoadErrorMessage = string.Empty;
+    }
+
+    internal void SetDetailLoadError(string title, string? message)
+    {
+        DetailLoadErrorTitle = string.IsNullOrWhiteSpace(title) ? DefaultDetailLoadErrorTitle : title;
+        DetailLoadErrorMessage = string.IsNullOrWhiteSpace(message) ? DefaultDetailLoadErrorMessage : message;
+        HasDetailLoadError = true;
+    }
+
+    private static Task RunOnUiThreadAsync(Action action)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            action();
+            return Task.CompletedTask;
+        }
+
+        return Dispatcher.UIThread.InvokeAsync(action).GetTask();
+    }
+
     [RelayCommand]
     private void GoBack()
     {
         CancelPlaylistBackgroundLoad();
+        ClearDetailLoadError();
         IsShowingSongs = false;
         SelectedPlaylist = null;
         _selectedPlaylistSongsDefaultOrder.Clear();
@@ -304,6 +344,7 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
         if (item.Type == PlaylistType.AddButton) return;
 
         CancelPlaylistBackgroundLoad();
+        ClearDetailLoadError();
         var loadVersion = Interlocked.Increment(ref _playlistLoadVersion);
 
         SelectedPlaylist = item;
@@ -380,6 +421,7 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
         if (_isDisposed)
             return false;
 
+        await RunOnUiThreadAsync(ClearDetailLoadError);
         IsLoadingMore = true;
         try
         {
@@ -392,6 +434,11 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
                 if (!replaceExisting && page > 1)
                     _currentPage = Math.Max(1, page - 1);
 
+                await RunOnUiThreadAsync(() =>
+                {
+                    if (IsCurrentPlaylistLoad(playlist, loadVersion))
+                        SetDetailLoadError(DefaultDetailLoadErrorTitle, "服务器未返回歌单数据，请稍后重试");
+                });
                 return false;
             }
 
@@ -402,6 +449,14 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
                 if (!replaceExisting && page > 1)
                     _currentPage = Math.Max(1, page - 1);
 
+                var errorMessage = data.ErrorCode is > 0
+                    ? $"歌单歌曲加载失败（错误码：{data.ErrorCode}）"
+                    : DefaultDetailLoadErrorMessage;
+                await RunOnUiThreadAsync(() =>
+                {
+                    if (IsCurrentPlaylistLoad(playlist, loadVersion))
+                        SetDetailLoadError(DefaultDetailLoadErrorTitle, errorMessage);
+                });
                 return false;
             }
 
@@ -417,6 +472,7 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
                 if (!IsCurrentPlaylistLoad(playlist, loadVersion))
                     return;
 
+                ClearDetailLoadError();
                 if (replaceExisting)
                 {
                     _selectedPlaylistSongsDefaultOrder.Clear();
@@ -443,6 +499,11 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
                 _currentPage = Math.Max(1, page - 1);
 
             _logger.LogWarning(ex, "加载歌单分页异常。 playlistId={PlaylistId}, page={Page}", playlist.Id, page);
+            await RunOnUiThreadAsync(() =>
+            {
+                if (IsCurrentPlaylistLoad(playlist, loadVersion))
+                    SetDetailLoadError(DefaultDetailLoadErrorTitle, ex.Message);
+            });
             return false;
         }
         finally
@@ -545,16 +606,33 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
 
         var playlist = SelectedPlaylist;
         var version = _playlistLoadVersion;
+        ClearDetailLoadError();
         IsLoadingMore = true;
         try
         {
-            var songs = await _albumClient.GetSongsAsync(playlist.Id, _currentPage, 50);
+            var response = await _albumClient.GetAlbumSongsPageAsync(playlist.Id, _currentPage, 50);
             if (!IsCurrentPlaylistLoad(playlist, version))
                 return;
+
+            if (response.Status is not null and not 1 && (response.Songs == null || response.Songs.Count == 0))
+            {
+                _logger.LogWarning("加载收藏专辑歌曲失败。 albumId={AlbumId}, page={Page}, error={ErrorCode}",
+                    playlist.Id, _currentPage, response.ErrorCode);
+                if (_currentPage > 1)
+                    _currentPage--;
+                var errorMessage = response.ErrorCode is > 0
+                    ? $"专辑歌曲加载失败（错误码：{response.ErrorCode}）"
+                    : "服务器未返回专辑数据，请稍后重试";
+                SetDetailLoadError(DefaultDetailLoadErrorTitle, errorMessage);
+                return;
+            }
+
+            var songs = response.Songs;
             if (songs == null)
             {
-                _currentPage = Math.Max(1, _currentPage - 1);
-                _hasMoreSongs = false;
+                if (_currentPage > 1)
+                    _currentPage--;
+                SetDetailLoadError(DefaultDetailLoadErrorTitle, "服务器未返回专辑数据，请稍后重试");
                 return;
             }
 
@@ -572,16 +650,22 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
                 DurationSeconds = s.DurationMs / 1000.0
             }).ToList();
 
+            ClearDetailLoadError();
             if (songItems.Count > 0)
             {
                 _selectedPlaylistSongsDefaultOrder.AddRange(songItems);
                 ApplySongSort();
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            _logger.LogWarning(ex, "加载收藏专辑歌曲异常。 albumId={AlbumId}, page={Page}", playlist.Id, _currentPage);
             if (IsCurrentPlaylistLoad(playlist, version))
-                _currentPage = Math.Max(1, _currentPage - 1);
+            {
+                if (_currentPage > 1)
+                    _currentPage--;
+                SetDetailLoadError(DefaultDetailLoadErrorTitle, ex.Message);
+            }
         }
         finally
         {
@@ -752,7 +836,16 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
     [RelayCommand]
     private async Task DeleteOnlinePlaylist(PlaylistItem? item)
     {
-        if (item == null || (item.Type != PlaylistType.Online && item.Type != PlaylistType.Album)) return;
+        if (_isDisposed || item == null || (item.Type != PlaylistType.Online && item.Type != PlaylistType.Album)) return;
+
+        var isAlbum = item.Type == PlaylistType.Album;
+        var confirmed = await _dialogManager.ConfirmDestructiveAsync(
+            isAlbum ? "取消收藏专辑？" : "删除歌单？",
+            isAlbum
+                ? $"确定要取消收藏专辑「{item.Name}」吗？"
+                : $"确定要删除歌单「{item.Name}」吗？删除后将无法恢复。",
+            isAlbum ? "取消收藏" : "删除歌单");
+        if (!confirmed || _isDisposed) return;
 
         try
         {
@@ -805,6 +898,7 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
             (SelectedPlaylist.ListId == target.ListId || SelectedPlaylist.Id == target.Id))
         {
             CancelPlaylistBackgroundLoad();
+            ClearDetailLoadError();
             SelectedPlaylist = null;
             _selectedPlaylistSongsDefaultOrder.Clear();
             SelectedPlaylistSongs.Clear();
@@ -840,19 +934,29 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
     [RelayCommand]
     private async Task RemoveSongFromPlaylist(SongItem? song)
     {
-        if (song == null || SelectedPlaylist?.Type != PlaylistType.Online) return;
+        var playlist = SelectedPlaylist;
+        if (_isDisposed || song == null || playlist?.Type != PlaylistType.Online) return;
+
+        var confirmed = await _dialogManager.ConfirmDestructiveAsync(
+            "从歌单移除歌曲？",
+            $"确定要从歌单「{playlist.Name}」中移除「{song.Name}」吗？",
+            "移除");
+        if (!confirmed || _isDisposed) return;
 
         try
         {
             var result =
-                await _playlistClient.RemoveSongsAsync(SelectedPlaylist.ListId.ToString(), new[] { song.FileId });
+                await _playlistClient.RemoveSongsAsync(playlist.ListId.ToString(), new[] { song.FileId });
             if (result != null)
             {
-                _selectedPlaylistSongsDefaultOrder.Remove(song);
-                SelectedPlaylistSongs.Remove(song);
+                if (ReferenceEquals(SelectedPlaylist, playlist) || SelectedPlaylist?.ListId == playlist.ListId)
+                {
+                    _selectedPlaylistSongsDefaultOrder.Remove(song);
+                    SelectedPlaylistSongs.Remove(song);
+                }
                 // 更新歌单歌曲数量
-                if (SelectedPlaylist.Count > 0)
-                    SelectedPlaylist.Count--;
+                if (playlist.Count > 0)
+                    playlist.Count--;
 
                 _toastManager.CreateToast()
                     .OfType(NotificationType.Success)
@@ -990,6 +1094,7 @@ public partial class MyPlaylistsViewModel : PageViewModelBase, IDisposable
         _refreshPlaylistsCts?.Dispose();
         _refreshPlaylistsCts = null;
         _messenger.UnregisterAll(this);
+        GC.SuppressFinalize(this);
     }
 
 }

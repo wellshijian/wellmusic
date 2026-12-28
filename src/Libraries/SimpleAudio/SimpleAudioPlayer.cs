@@ -28,6 +28,10 @@ public partial class SimpleAudioPlayer
     private readonly DSPProcedure _outputLimiterProc;
     private readonly DSPProcedure _stereoDspProc;
     private readonly PlayerRuntimeState _state = new();
+    private int _activeStopCount;
+    private volatile string _activeStopStage = "Idle";
+
+    public string ActiveStopStage => _activeStopStage;
 
     private int ChorusHandle
     {
@@ -45,18 +49,6 @@ public partial class SimpleAudioPlayer
     {
         get => _state.CurrentEQ;
         set => _state.CurrentEQ = value;
-    }
-
-    private float[] StereoDspBuffer
-    {
-        get => _state.StereoDspBuffer;
-        set => _state.StereoDspBuffer = value;
-    }
-
-    private float[] LimiterDspBuffer
-    {
-        get => _state.LimiterDspBuffer;
-        set => _state.LimiterDspBuffer = value;
     }
 
     private int EchoHandle
@@ -81,6 +73,18 @@ public partial class SimpleAudioPlayer
     {
         get => _state.DeviceFailSyncProc;
         set => _state.DeviceFailSyncProc = value;
+    }
+
+    private int EndSyncHandle
+    {
+        get => _state.EndSyncHandle;
+        set => _state.EndSyncHandle = value;
+    }
+
+    private int DeviceFailSyncHandle
+    {
+        get => _state.DeviceFailSyncHandle;
+        set => _state.DeviceFailSyncHandle = value;
     }
 
     private int HighShelfHandle

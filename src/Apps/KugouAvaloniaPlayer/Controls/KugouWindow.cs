@@ -9,6 +9,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
+using Vela.Avalonia.Controls;
 
 namespace KugouAvaloniaPlayer.Controls;
 
@@ -16,7 +17,7 @@ namespace KugouAvaloniaPlayer.Controls;
 /// Application window chrome used by WELL MUSIC. It deliberately keeps only the
 /// cross-platform window behavior that the player needs.
 /// </summary>
-public class KugouWindow : Window
+public partial class KugouWindow : Window
 {
     private static readonly TimeSpan MacDoubleClickInterval = TimeSpan.FromMilliseconds(500);
     private const double MacDoubleClickMaxDistance = 4;
@@ -82,7 +83,13 @@ public class KugouWindow : Window
         }
 
         if (OperatingSystem.IsWindows())
-            EnableWindowsSnapLayout(maximizeButton);
+        {
+            var snapLayout = new WindowsSnapLayoutScope(
+                this,
+                maximizeButton,
+                VelaWindow.AttachWindowsSnapLayout);
+            _cleanupActions.Add(snapLayout.Dispose);
+        }
 
         if (OperatingSystem.IsLinux() && resizeRoot is not null)
             AddLinuxResizeGrips(resizeRoot);
@@ -299,59 +306,11 @@ public class KugouWindow : Window
             "NorthEast" => WindowEdge.NorthEast,
             "SouthWest" => WindowEdge.SouthWest,
             "SouthEast" => WindowEdge.SouthEast,
-            _ => throw new ArgumentOutOfRangeException(nameof(edge), edge, null)
+            _ => throw new ArgumentOutOfRangeException(nameof(sender), edge, "Unsupported resize grip edge.")
         };
 
         BeginResizeDrag(windowEdge, e);
         e.Handled = true;
-    }
-
-    private void EnableWindowsSnapLayout(Button maximizeButton)
-    {
-        const uint wmNcHitTest = 0x0084;
-        const int htClient = 1;
-        const int htMaxButton = 9;
-        var pointerOnButton = false;
-        var pointerOverProperty = typeof(Button).GetProperty(nameof(Button.IsPointerOver));
-
-        nint Hook(nint hwnd, uint message, nint wParam, nint lParam, ref bool handled)
-        {
-            if (message != wmNcHitTest)
-                return 0;
-
-            if (!maximizeButton.IsEffectivelyVisible)
-            {
-                if (pointerOnButton && pointerOverProperty is not null)
-                {
-                    pointerOnButton = false;
-                    pointerOverProperty.SetValue(maximizeButton, false);
-                }
-
-                return 0;
-            }
-
-            var packed = IntPtr.Size == 4 ? lParam.ToInt32() : (int)(lParam.ToInt64() & 0xffffffff);
-            var screenPoint = new PixelPoint((short)(packed & 0xffff), (short)(packed >> 16));
-            // PointToClient accounts for both DPI scaling and the app's UI scale transform.
-            var point = maximizeButton.PointToClient(screenPoint);
-            var isInside = new Rect(maximizeButton.Bounds.Size).Contains(point);
-
-            if (pointerOnButton != isInside && pointerOverProperty is not null)
-            {
-                pointerOnButton = isInside;
-                pointerOverProperty.SetValue(maximizeButton, isInside);
-            }
-
-            if (!isInside)
-                return 0;
-
-            handled = true;
-            return IsLeftMouseButtonDown() ? htClient : htMaxButton;
-        }
-
-        var callback = new Win32Properties.CustomWndProcHookCallback(Hook);
-        Win32Properties.AddWndProcHookCallback(this, callback);
-        _cleanupActions.Add(() => Win32Properties.RemoveWndProcHookCallback(this, callback));
     }
 
     private bool TryToggleMacZoom(bool isMaximized)
@@ -400,13 +359,8 @@ public class KugouWindow : Window
     private static void SendVoid(IntPtr receiver, string selector, IntPtr value) =>
         objc_msgSend_void_IntPtr(receiver, sel_registerName(selector), value);
 
-    private static bool IsLeftMouseButtonDown() => (GetAsyncKeyState(1) & 0x8000) != 0;
-
-    [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int virtualKey);
-
-    [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "sel_registerName")]
-    private static extern IntPtr sel_registerName(string name);
+    [LibraryImport("/usr/lib/libobjc.A.dylib", EntryPoint = "sel_registerName", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial IntPtr sel_registerName(string name);
 
     [return: MarshalAs(UnmanagedType.I1)]
     [DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")]

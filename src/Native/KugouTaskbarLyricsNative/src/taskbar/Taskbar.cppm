@@ -5,7 +5,6 @@ module;
 #include <wrl/client.h>
 #include <thread>
 #include <functional>
-#include <algorithm>
 
 export module taskbar.Taskbar;
 
@@ -20,6 +19,9 @@ private:
     Microsoft::WRL::ComPtr<Handler> handler{};
     Microsoft::WRL::ComPtr<IUIAutomation> automation{};
     Microsoft::WRL::ComPtr<IUIAutomationElement> root{};
+    HANDLE stopWatchEvent = nullptr;
+    std::thread watchThread;
+    bool comInitialized = false;
 
     auto createConditionByProperty(PROPERTYID propertyId, const wchar_t *value) const -> Microsoft::WRL::ComPtr<IUIAutomationCondition> {
         VARIANT var{};
@@ -28,18 +30,62 @@ private:
         var.bstrVal = SysAllocString(value);
         Microsoft::WRL::ComPtr<IUIAutomationCondition> condition{};
         this->automation->CreatePropertyCondition(propertyId, var, &condition);
-        SysFreeString(var.bstrVal);
         VariantClear(&var);
         return condition;
     }
 
+    // 新版 Windows 11 的托盘图标可能嵌套在多层容器中。找不到元素时返回空矩形。
+    auto getDescendantBounds(IUIAutomationCondition *condition) const -> RECT {
+        Microsoft::WRL::ComPtr<IUIAutomationElementArray> elements{};
+        if (!condition || FAILED(this->root->FindAll(TreeScope_Descendants, condition, &elements)) || !elements) {
+            return {};
+        }
+
+        RECT bounds{};
+        int length = 0;
+        elements->get_Length(&length);
+        for (int i = 0; i < length; ++i) {
+            Microsoft::WRL::ComPtr<IUIAutomationElement> element{};
+            RECT rect{};
+            if (SUCCEEDED(elements->GetElement(i, &element)) && element &&
+                SUCCEEDED(element->get_CurrentBoundingRectangle(&rect)) && !IsRectEmpty(&rect)) {
+                UnionRect(&bounds, &bounds, &rect);
+            }
+        }
+        return bounds;
+    }
+
 public:
     Taskbar() {
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_DISABLE_OLE1DDE);
+        const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_DISABLE_OLE1DDE);
+        this->comInitialized = SUCCEEDED(hr);
     }
 
     ~Taskbar() {
-        CoUninitialize();
+        this->shutdown();
+        if (this->comInitialized) {
+            CoUninitialize();
+            this->comInitialized = false;
+        }
+    }
+
+    auto shutdown() -> void {
+        if (this->stopWatchEvent) {
+            SetEvent(this->stopWatchEvent);
+        }
+        if (this->watchThread.joinable()) {
+            this->watchThread.join();
+        }
+        if (this->stopWatchEvent) {
+            CloseHandle(this->stopWatchEvent);
+            this->stopWatchEvent = nullptr;
+        }
+        if (this->automation && this->root && this->handler) {
+            this->automation->RemoveStructureChangedEventHandler(this->root.Get(), this->handler.Get());
+        }
+        this->handler.Reset();
+        this->root.Reset();
+        this->automation.Reset();
     }
 
     auto initialize() -> void {
@@ -72,124 +118,45 @@ public:
     }
 
     auto setListener(const Taskbar::Callback &callback) -> void {
-        this->handler = new Handler(callback);
+        this->handler.Attach(new Handler(callback));
         // 只有在 root 和 automation 都有效时才添加事件监听器
         if (this->root && this->automation) {
             this->automation->AddStructureChangedEventHandler(this->root.Get(), TreeScope_Descendants, nullptr, this->handler.Get());
         }
-        // 注册表监听独立运行
-        std::thread([callback] {
-            Registry::onWatch(callback);
-        }).detach();
-    }
-
-    auto getRectForTaskbarFrame() const -> RECT {
-        RECT rect{};
-        if (!this->root || !this->automation) {
-            return rect;
+        // 注册表监听受 stopWatchEvent 控制，退出时可干净 join。
+        if (!this->watchThread.joinable()) {
+            this->stopWatchEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            HANDLE stopEvent = this->stopWatchEvent;
+            this->watchThread = std::thread([callback, stopEvent] {
+                Registry::watchLoop(callback, stopEvent);
+            });
         }
-        try {
-            const auto condition = this->createConditionByProperty(UIA_ClassNamePropertyId, L"Taskbar.TaskbarFrameAutomationPeer");
-            Microsoft::WRL::ComPtr<IUIAutomationElement> element{};
-            if (condition) {
-                this->root->FindFirst(TreeScope_Children, condition.Get(), &element);
-            }
-            if (element) {
-                element->get_CurrentBoundingRectangle(&rect);
-            }
-        } catch (...) {
-            // 捕获任何异常，返回空矩形
-        }
-        return rect;
     }
 
     auto getRectForTaskList() const -> RECT {
-        RECT rect{
-            .left = LONG_MAX,
-            .top = LONG_MAX,
-            .right = LONG_MIN,
-            .bottom = LONG_MIN
-        };
-        if (!this->root || !this->automation) {
-            return rect;
+        if (!this->root || !this->automation) return {};
+
+        const auto start = this->createConditionByProperty(UIA_AutomationIdPropertyId, L"StartButton");
+        const auto buttons = this->createConditionByProperty(UIA_ClassNamePropertyId, L"Taskbar.TaskListButtonAutomationPeer");
+        Microsoft::WRL::ComPtr<IUIAutomationCondition> condition{};
+        if (!start || !buttons || FAILED(this->automation->CreateOrCondition(start.Get(), buttons.Get(), &condition))) {
+            return {};
         }
-        try {
-            const auto conditionID = this->createConditionByProperty(UIA_AutomationIdPropertyId, L"StartButton");
-            const auto conditionCN = this->createConditionByProperty(UIA_ClassNamePropertyId, L"Taskbar.TaskListButtonAutomationPeer");
-            Microsoft::WRL::ComPtr<IUIAutomationCondition> condition{};
-            if (conditionID && conditionCN) {
-                this->automation->CreateOrCondition(conditionID.Get(), conditionCN.Get(), &condition);
-            }
-            if (!condition) {
-                return rect;
-            }
-            Microsoft::WRL::ComPtr<IUIAutomationElementArray> elements{};
-            this->root->FindAll(TreeScope_Descendants, condition.Get(), &elements);
-            if (!elements) {
-                return rect;
-            }
-            int length = 0;
-            elements->get_Length(&length);
-            for (int i = 0; i < length; i++) {
-                RECT tempRect{};
-                Microsoft::WRL::ComPtr<IUIAutomationElement> element{};
-                elements->GetElement(i, &element);
-                if (element) {
-                    element->get_CurrentBoundingRectangle(&tempRect);
-                    rect = {
-                        .left = std::min(rect.left, tempRect.left),
-                        .top = std::min(rect.top, tempRect.top),
-                        .right = std::max(rect.right, tempRect.right),
-                        .bottom = std::max(rect.bottom, tempRect.bottom)
-                    };
-                }
-            }
-        } catch (...) {
-            // 捕获任何异常，返回默认矩形
-        }
-        return rect;
+        return this->getDescendantBounds(condition.Get());
     }
 
     auto getRectForTrayFrame() const -> RECT {
-        RECT rect{
-            .left = LONG_MAX,
-            .top = LONG_MAX,
-            .right = LONG_MIN,
-            .bottom = LONG_MIN
-        };
-        if (!this->root || !this->automation) {
+        // 通知区窗口包含隐藏图标按钮等非 SystemTrayIcon 元素，优先取整个区域。
+        const auto bar = Taskbar::getHWND();
+        const auto tray = bar ? FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr) : nullptr;
+        RECT rect{};
+        if (tray && IsWindowVisible(tray) && GetWindowRect(tray, &rect) && !IsRectEmpty(&rect)) {
             return rect;
         }
-        try {
-            const auto condition = this->createConditionByProperty(UIA_AutomationIdPropertyId, L"SystemTrayIcon");
-            if (!condition) {
-                return rect;
-            }
-            Microsoft::WRL::ComPtr<IUIAutomationElementArray> elements{};
-            this->root->FindAll(TreeScope_Children, condition.Get(), &elements);
-            if (!elements) {
-                return rect;
-            }
-            int length = 0;
-            elements->get_Length(&length);
-            for (int i = 0; i < length; i++) {
-                RECT tempRect{};
-                Microsoft::WRL::ComPtr<IUIAutomationElement> element{};
-                elements->GetElement(i, &element);
-                if (element) {
-                    element->get_CurrentBoundingRectangle(&tempRect);
-                    rect = {
-                        .left = std::min(rect.left, tempRect.left),
-                        .top = std::min(rect.top, tempRect.top),
-                        .right = std::max(rect.right, tempRect.right),
-                        .bottom = std::max(rect.bottom, tempRect.bottom)
-                    };
-                }
-            }
-        } catch (...) {
-            // 捕获任何异常，返回默认矩形
-        }
-        return rect;
+
+        if (!this->root || !this->automation) return {};
+        const auto icons = this->createConditionByProperty(UIA_AutomationIdPropertyId, L"SystemTrayIcon");
+        return this->getDescendantBounds(icons.Get());
     }
 
     auto getRectForWidgetsButton() const -> RECT {

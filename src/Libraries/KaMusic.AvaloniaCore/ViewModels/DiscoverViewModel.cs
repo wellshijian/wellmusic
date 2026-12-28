@@ -109,10 +109,13 @@ public partial class DiscoverRankCard : ObservableObject
     public AvaloniaList<DiscoverRankSongPreview> TopSongs { get; } = [];
 }
 
-public partial class DiscoverViewModel : PageViewModelBase
+public partial class DiscoverViewModel : PageViewModelBase, ILoadErrorState, IDetailLoadErrorState
 {
     private const string DefaultCardCover = CoverAssets.Playlist;
     private const string DefaultSongCover = CoverAssets.Song;
+    private const string DefaultLoadErrorTitle = "发现页内容加载失败";
+    private const string DefaultDetailLoadErrorTitle = "加载歌单歌曲失败";
+    private const string DefaultLoadErrorMessage = "请检查网络连接后重试";
     private const int PlaylistPageSize = 30;
     private const int PlaylistSongPageSize = 200;
 
@@ -143,6 +146,9 @@ public partial class DiscoverViewModel : PageViewModelBase
     private int _playlistsChannelVersion;
     private int _displayedPlaylistCategory;
     private int _songPage = 1;
+    private (string Title, string Message)? _topCardsLoadError;
+    private (string Title, string Message)? _playlistsLoadError;
+    private (string Title, string Message)? _ranksLoadError;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasActiveTopCard))]
@@ -184,6 +190,24 @@ public partial class DiscoverViewModel : PageViewModelBase
 
     [ObservableProperty]
     public partial DiscoverTopCard? SelectedTopCard { get; set; }
+
+    [ObservableProperty]
+    public partial bool HasLoadError { get; set; }
+
+    [ObservableProperty]
+    public partial string LoadErrorTitle { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string LoadErrorMessage { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool HasDetailLoadError { get; set; }
+
+    [ObservableProperty]
+    public partial string DetailLoadErrorTitle { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string DetailLoadErrorMessage { get; set; } = string.Empty;
 
     public DiscoverViewModel(
         PlaylistClient playlistClient,
@@ -239,6 +263,52 @@ public partial class DiscoverViewModel : PageViewModelBase
     [NotifyPropertyChangedFor(nameof(ShowRanksContent))]
     public partial bool IsRanksLoading { get; set; }
 
+    public void ClearLoadError()
+    {
+        _topCardsLoadError = null;
+        _playlistsLoadError = null;
+        _ranksLoadError = null;
+        HasLoadError = false;
+        LoadErrorTitle = string.Empty;
+        LoadErrorMessage = string.Empty;
+    }
+
+    internal void SetLoadError(string title, string? message)
+    {
+        LoadErrorTitle = string.IsNullOrWhiteSpace(title) ? DefaultLoadErrorTitle : title;
+        LoadErrorMessage = string.IsNullOrWhiteSpace(message) ? DefaultLoadErrorMessage : message;
+        HasLoadError = true;
+    }
+
+    public void ClearDetailLoadError()
+    {
+        HasDetailLoadError = false;
+        DetailLoadErrorTitle = string.Empty;
+        DetailLoadErrorMessage = string.Empty;
+    }
+
+    internal void SetDetailLoadError(string title, string? message)
+    {
+        DetailLoadErrorTitle = string.IsNullOrWhiteSpace(title) ? DefaultDetailLoadErrorTitle : title;
+        DetailLoadErrorMessage = string.IsNullOrWhiteSpace(message) ? DefaultLoadErrorMessage : message;
+        HasDetailLoadError = true;
+    }
+
+    private void UpdateFeedLoadError()
+    {
+        var active = _playlistsLoadError ?? _ranksLoadError ?? _topCardsLoadError;
+        if (active is { } error)
+        {
+            SetLoadError(error.Title, error.Message);
+        }
+        else
+        {
+            HasLoadError = false;
+            LoadErrorTitle = string.Empty;
+            LoadErrorMessage = string.Empty;
+        }
+    }
+
     partial void OnSelectedPlaylistChanged(DiscoverPlaylist? value)
     {
         OnPropertyChanged(nameof(CanCollectSelectedPlaylist));
@@ -256,6 +326,7 @@ public partial class DiscoverViewModel : PageViewModelBase
     {
         var version = ++_playlistLoadVersion;
         var channelVersion = ++_playlistsChannelVersion;
+        ClearLoadError();
         IsLoading = true;
 
         try
@@ -402,6 +473,7 @@ public partial class DiscoverViewModel : PageViewModelBase
         if (card == null || card.Songs.Count == 0)
             return;
 
+        ClearDetailLoadError();
         _detailSource = DetailSource.TopCard;
         SelectedTopCard = card;
         SelectedPlaylist = null;
@@ -424,6 +496,7 @@ public partial class DiscoverViewModel : PageViewModelBase
         if (playlist is null || string.IsNullOrWhiteSpace(playlist.GlobalId))
             return;
 
+        ClearDetailLoadError();
         _detailSource = DetailSource.Playlist;
         SelectedPlaylist = playlist;
         SelectedTopCard = null;
@@ -464,6 +537,7 @@ public partial class DiscoverViewModel : PageViewModelBase
         }
         catch (Exception ex)
         {
+            _logger.LogWarning(ex, "收藏歌单失败 globalId={GlobalId}", playlist.GlobalId);
             _toastManager.CreateToast()
                 .OfType(NotificationType.Error)
                 .WithTitle("收藏失败")
@@ -477,6 +551,7 @@ public partial class DiscoverViewModel : PageViewModelBase
     [RelayCommand]
     private void GoBack()
     {
+        ClearDetailLoadError();
         IsShowingSongs = false;
         SelectedPlaylist = null;
         SelectedTopCard = null;
@@ -499,6 +574,8 @@ public partial class DiscoverViewModel : PageViewModelBase
 
     private async Task LoadTopCardsAsync()
     {
+        _topCardsLoadError = null;
+        UpdateFeedLoadError();
         IsTopCardsLoading = true;
         try
         {
@@ -509,13 +586,22 @@ public partial class DiscoverViewModel : PageViewModelBase
             var loadedCards = await Task.WhenAll(cardTasks);
             var cards = loadedCards
                 .AsValueEnumerable()
-                .Where(card => card is { Songs.Count: > 0 })
-                .Select(card => card!)
+                .Where(outcome => outcome.Card is { Songs.Count: > 0 })
+                .Select(outcome => outcome.Card!)
                 .ToList();
 
             if (cards.Count == 0)
+            {
+                var firstError = loadedCards
+                    .AsValueEnumerable()
+                    .Select(outcome => outcome.Error)
+                    .FirstOrDefault(error => error is not null);
+                if (firstError is not null)
+                    _topCardsLoadError = ("探索主题加载失败", string.IsNullOrWhiteSpace(firstError.Message) ? DefaultLoadErrorMessage : firstError.Message);
                 return;
+            }
 
+            _topCardsLoadError = null;
             TopCards.Clear();
             TopCards.AddRange(cards);
 
@@ -534,27 +620,34 @@ public partial class DiscoverViewModel : PageViewModelBase
         finally
         {
             IsTopCardsLoading = false;
+            UpdateFeedLoadError();
             OnPropertyChanged(nameof(ShowTopCardsContent));
             OnPropertyChanged(nameof(ShowTopCardsEmpty));
         }
     }
 
-    private async Task<DiscoverTopCard?> LoadTopCardAsync(DiscoverTopCardDefinition definition)
+    private async Task<(DiscoverTopCard? Card, Exception? Error)> LoadTopCardAsync(DiscoverTopCardDefinition definition)
     {
         try
         {
             var response = await _discoveryClient.GetTopCardAsync(definition.CardId);
-            return MapTopCard(definition, response);
+            return (MapTopCard(definition, response), null);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "加载发现推荐卡失败。cardId={CardId}", definition.CardId);
-            return null;
+            return (null, ex);
         }
     }
 
     private async Task LoadRecommendedPlaylistsAsync(int version, int channelVersion)
     {
+        if (version == _playlistLoadVersion && channelVersion == _playlistsChannelVersion)
+        {
+            _playlistsLoadError = null;
+            UpdateFeedLoadError();
+        }
+
         IsPlaylistsLoading = true;
         var categoryId = SelectedPlaylistChannelIndex == 1 ? 11292 : 0;
         try
@@ -568,14 +661,18 @@ public partial class DiscoverViewModel : PageViewModelBase
 
             var items = result.Playlists.AsValueEnumerable().Select(MapDiscoverPlaylist).ToList();
             _displayedPlaylistCategory = categoryId;
+            _playlistsLoadError = null;
             Playlists.Clear();
             Playlists.AddRange(items);
         }
         catch (Exception ex)
         {
             if (version == _playlistLoadVersion && channelVersion == _playlistsChannelVersion)
+            {
+                _playlistsLoadError = ("加载推荐歌单失败", string.IsNullOrWhiteSpace(ex.Message) ? DefaultLoadErrorMessage : ex.Message);
                 ShowWarning("加载推荐歌单失败", ex.Message);
-            _logger.LogWarning("加载推荐歌单失败,{ex}",ex.Message);
+            }
+            _logger.LogWarning(ex, "加载推荐歌单失败 categoryId={CategoryId}", categoryId);
         }
         finally
         {
@@ -585,6 +682,7 @@ public partial class DiscoverViewModel : PageViewModelBase
                 if (_displayedPlaylistCategory != categoryId)
                     Playlists.Clear();
                 IsPlaylistsLoading = false;
+                UpdateFeedLoadError();
                 OnPropertyChanged(nameof(HasPlaylists));
                 OnPropertyChanged(nameof(ShowPlaylistsContent));
                 OnPropertyChanged(nameof(ShowPlaylistsEmpty));
@@ -594,6 +692,12 @@ public partial class DiscoverViewModel : PageViewModelBase
 
     private async Task LoadRankCardsAsync(int version)
     {
+        if (version == _playlistLoadVersion)
+        {
+            _ranksLoadError = null;
+            UpdateFeedLoadError();
+        }
+
         IsRanksLoading = true;
         try
         {
@@ -627,6 +731,7 @@ public partial class DiscoverViewModel : PageViewModelBase
 
             if (cards.Count > 0)
             {
+                _ranksLoadError = null;
                 RankCards.Clear();
                 RankCards.AddRange(cards);
             }
@@ -634,13 +739,17 @@ public partial class DiscoverViewModel : PageViewModelBase
         catch (Exception ex)
         {
             if (version == _playlistLoadVersion)
+            {
+                _ranksLoadError = ("排行榜加载失败", string.IsNullOrWhiteSpace(ex.Message) ? DefaultLoadErrorMessage : ex.Message);
                 _logger.LogWarning(ex, "加载推荐排行榜失败");
+            }
         }
         finally
         {
             if (version == _playlistLoadVersion)
             {
                 IsRanksLoading = false;
+                UpdateFeedLoadError();
                 OnPropertyChanged(nameof(HasRanks));
                 OnPropertyChanged(nameof(ShowRanksContent));
                 OnPropertyChanged(nameof(ShowRanksEmpty));
@@ -657,6 +766,7 @@ public partial class DiscoverViewModel : PageViewModelBase
         var version = ++_songRequestVersion;
         var selection = SelectedPlaylist;
         bool IsCurrent() => IsShowingSongs && version == _songRequestVersion && selection == SelectedPlaylist;
+        ClearDetailLoadError();
         IsLoadingMoreSongs = true;
         try
         {
@@ -669,11 +779,20 @@ public partial class DiscoverViewModel : PageViewModelBase
                 _logger.LogWarning("LoadMoreSongs returned null response. playlist={Playlist} page={Page}",
                     SelectedPlaylist.GlobalId, _songPage);
                 _songPage--;
+                SetDetailLoadError(DefaultDetailLoadErrorTitle, "服务器未返回歌单数据，请稍后重试");
                 return;
             }
 
             if (data.Status != 1)
+            {
                 _logger.LogError("Error : {ErrorCode}", data.ErrorCode);
+                if (data.ErrorCode != 0 && data.Songs.Count == 0)
+                {
+                    _songPage--;
+                    SetDetailLoadError(DefaultDetailLoadErrorTitle, $"歌单歌曲加载失败（错误码：{data.ErrorCode}）");
+                    return;
+                }
+            }
 
             var songs = data.Songs;
             if (songs.Count < PlaylistSongPageSize)
@@ -696,10 +815,15 @@ public partial class DiscoverViewModel : PageViewModelBase
             if (songItems.Count > 0)
                 SelectedDetailSongs.AddRange(songItems);
         }
-        catch
+        catch (Exception ex)
         {
+            _logger.LogWarning(ex, "加载歌单歌曲失败 playlist={Playlist} page={Page}", selection.GlobalId, _songPage);
             if (IsCurrent())
+            {
                 _songPage--;
+                SetDetailLoadError(DefaultDetailLoadErrorTitle, ex.Message);
+                ShowWarning("加载歌单歌曲失败", ex.Message);
+            }
         }
         finally
         {

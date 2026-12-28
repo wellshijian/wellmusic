@@ -1,21 +1,30 @@
 using System;
 using System.ComponentModel;
-using System.IO;
+using System.Diagnostics.CodeAnalysis;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
+using AvaloniaSilkEffects;
+using KugouAvaloniaPlayer.Controls;
 using KugouAvaloniaPlayer.Models;
 using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.ViewModels;
 using KugouAvaloniaPlayer.Views.NowPlayingThemes;
-using ZLinq;
+using Serilog;
+using Vela.Avalonia.Controls;
 
 namespace KugouAvaloniaPlayer.Views;
 
+[SuppressMessage(
+    "Design",
+    "CA1001:Types that own disposable fields should be disposable",
+    Justification = "Avalonia UserControl disposes _snapLayoutAttachment during DetachHostWindow/OnDetachedFromVisualTree.")]
 public partial class NowPlayingView : UserControl
 {
     private static readonly TimeSpan ThemeUnloadDelay = TimeSpan.FromMilliseconds(480);
@@ -24,10 +33,16 @@ public partial class NowPlayingView : UserControl
     private CancellationTokenSource? _themeUnloadCancellation;
     private CancellationTokenSource? _backgroundBlurCancellation;
     private Bitmap? _cachedBlurredBackground;
-    private byte[]? _encodedBackgroundSource;
+    private BgraPixelSnapshot? _backgroundSourceSnapshot;
+    private Control? _cachedMainGrid;
+    private TranslateTransform? _sharedBackgroundTransform;
     private NowPlayingThemePreset? _loadedThemePreset;
     private Size _lastSharedBackgroundSize;
     private Point _lastSharedBackgroundOffset;
+    private Window? _hostWindow;
+    private WindowsSnapLayoutScope? _snapLayoutAttachment;
+    private string? _lastLoggedFoliaError;
+    private bool _isAttached;
 
     private const double Epsilon = 1e-6; 
 
@@ -38,13 +53,21 @@ public partial class NowPlayingView : UserControl
         InitializePerformanceDiagnostics();
         DataContextChanged += OnDataContextChanged;
         BackgroundSourceImage.PropertyChanged += OnBackgroundSourceImagePropertyChanged;
+        FoliaBackground.PropertyChanged += OnFoliaBackgroundPropertyChanged;
+        FoliaBackground.InitializationFailed += OnFoliaBackgroundInitializationFailed;
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        _isAttached = true;
+        _cachedMainGrid = FindMainGridAncestor();
+        AttachHostWindow();
+        ThemeSettingsStore.OptionChanged += OnThemeOptionChanged;
         HookViewModel();
         SynchronizeThemeContent(immediate: true);
+        UpdateKomaChromeContrast();
+        UpdateVisualizerConsumerState();
         LayoutUpdated += OnLayoutUpdated;
         UpdateSharedBackgroundFrame();
         _performanceTimer?.Start();
@@ -52,13 +75,18 @@ public partial class NowPlayingView : UserControl
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _isAttached = false;
         _performanceTimer?.Stop();
+        ThemeSettingsStore.OptionChanged -= OnThemeOptionChanged;
+        DetachHostWindow();
         CancelPendingThemeUnload();
         CancelPendingBackgroundBlur();
         ClearCachedBackground();
+        SetVisualizerInactiveFor(_nowPlayingViewModel);
         UnhookViewModel();
         ClearThemeContent();
         LayoutUpdated -= OnLayoutUpdated;
+        _cachedMainGrid = null;
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -70,11 +98,23 @@ public partial class NowPlayingView : UserControl
         UpdateSharedBackgroundFrame();
     }
 
+    private Control? FindMainGridAncestor()
+    {
+        foreach (var ancestor in this.GetVisualAncestors())
+        {
+            if (ancestor is Control control && control.Name == "MainGrid")
+                return control;
+        }
+
+        return null;
+    }
+
     private void UpdateSharedBackgroundFrame()
     {
-        var target = this.GetVisualAncestors()
-            .AsValueEnumerable().OfType<Control>()
-            .FirstOrDefault(control => control.Name == "MainGrid");
+        var target = _cachedMainGrid;
+        if (target == null || !target.IsAttachedToVisualTree())
+            target = _cachedMainGrid = FindMainGridAncestor();
+
         if (target == null || target.Bounds.Width <= 0 || target.Bounds.Height <= 0)
             return;
 
@@ -96,7 +136,16 @@ public partial class NowPlayingView : UserControl
         _lastSharedBackgroundOffset = offset;
         SharedBackgroundFrame.Width = size.Width;
         SharedBackgroundFrame.Height = size.Height;
-        SharedBackgroundFrame.RenderTransform = new TranslateTransform(-offset.X, -offset.Y);
+        if (_sharedBackgroundTransform == null)
+        {
+            _sharedBackgroundTransform = new TranslateTransform(-offset.X, -offset.Y);
+            SharedBackgroundFrame.RenderTransform = _sharedBackgroundTransform;
+        }
+        else
+        {
+            _sharedBackgroundTransform.X = -offset.X;
+            _sharedBackgroundTransform.Y = -offset.Y;
+        }
 
         if (widthChanged)
             QueueBackgroundBlur();
@@ -105,10 +154,13 @@ public partial class NowPlayingView : UserControl
     private void OnDataContextChanged(object? sender, EventArgs e)
     {
         CancelPendingThemeUnload();
+        SetVisualizerInactiveFor(_nowPlayingViewModel);
         UnhookViewModel();
         ClearThemeContent();
         HookViewModel();
         SynchronizeThemeContent();
+        UpdateKomaChromeContrast();
+        UpdateVisualizerConsumerState();
     }
 
     private void HookViewModel()
@@ -127,6 +179,7 @@ public partial class NowPlayingView : UserControl
         if (_nowPlayingViewModel != null)
             _nowPlayingViewModel.PropertyChanged -= OnNowPlayingPropertyChanged;
         _nowPlayingViewModel = null;
+        _snapLayoutAttachment?.SetEnabled(false);
     }
 
     private void OnNowPlayingPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -146,6 +199,8 @@ public partial class NowPlayingView : UserControl
             }
 
             SynchronizeThemeContent();
+            UpdateKomaChromeContrast();
+            UpdateVisualizerConsumerState();
             return;
         }
 
@@ -156,9 +211,143 @@ public partial class NowPlayingView : UserControl
             return;
         }
 
-        if (e.PropertyName == nameof(NowPlayingViewModel.SelectedThemePreset) &&
-            _nowPlayingViewModel?.IsOpen == true)
-            LoadThemeContent();
+        if (e.PropertyName == nameof(NowPlayingViewModel.SelectedThemePreset))
+        {
+            if (_nowPlayingViewModel?.IsOpen == true)
+                LoadThemeContent();
+            UpdateKomaChromeContrast();
+        }
+    }
+
+    private void AttachHostWindow()
+    {
+        var window = TopLevel.GetTopLevel(this) as Window;
+        if (ReferenceEquals(_hostWindow, window))
+        {
+            SyncHostWindowChromeState();
+            return;
+        }
+
+        DetachHostWindow();
+        _hostWindow = window;
+        if (_hostWindow is null)
+            return;
+
+        _hostWindow.PropertyChanged += OnHostWindowPropertyChanged;
+        if (OperatingSystem.IsWindows())
+        {
+            _snapLayoutAttachment = new WindowsSnapLayoutScope(
+                _hostWindow,
+                NowPlayingMaximizeButton,
+                VelaWindow.AttachWindowsSnapLayout,
+                isEnabled: _nowPlayingViewModel?.IsOpen == true);
+        }
+        SyncHostWindowChromeState();
+    }
+
+    private void DetachHostWindow()
+    {
+        _snapLayoutAttachment?.Dispose();
+        _snapLayoutAttachment = null;
+
+        if (_hostWindow is not null)
+        {
+            _hostWindow.PropertyChanged -= OnHostWindowPropertyChanged;
+            _hostWindow = null;
+        }
+    }
+
+    private void OnHostWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty || e.Property == IsVisibleProperty)
+        {
+            SyncHostWindowChromeState();
+            UpdateVisualizerConsumerState();
+        }
+    }
+
+    private void SyncHostWindowChromeState()
+    {
+        var state = _hostWindow?.WindowState ?? WindowState.Normal;
+        var isFullScreen = state == WindowState.FullScreen;
+        var isMaximized = state == WindowState.Maximized;
+
+        NowPlayingMaximizeButton.IsVisible = !isFullScreen;
+        NowPlayingMaximizeIcon.Data = isMaximized
+            ? KugouIcons.WindowRestore
+            : KugouIcons.WindowMaximize;
+        ToolTip.SetTip(NowPlayingMaximizeButton, isMaximized ? "还原" : "最大化");
+        AutomationProperties.SetName(NowPlayingMaximizeButton, isMaximized ? "还原窗口" : "最大化窗口");
+
+        NowPlayingFullScreenIcon.Data = isFullScreen
+            ? KugouIcons.WindowFullScreenOff
+            : KugouIcons.WindowFullScreen;
+        ToolTip.SetTip(NowPlayingFullScreenButton, isFullScreen ? "退出全屏" : "全屏");
+        AutomationProperties.SetName(NowPlayingFullScreenButton, isFullScreen ? "退出全屏" : "切换全屏");
+    }
+
+    private void UpdateVisualizerConsumerState()
+    {
+        var vm = _nowPlayingViewModel;
+        if (vm is null)
+            return;
+
+        var windowActive = _hostWindow is null ||
+                           (_hostWindow.IsVisible && _hostWindow.WindowState != WindowState.Minimized);
+        var isActive = _isAttached && vm.IsOpen && windowActive;
+        vm.Player.SetVisualizerConsumerActive(isActive);
+    }
+
+    private static void SetVisualizerInactiveFor(NowPlayingViewModel? viewModel)
+    {
+        viewModel?.Player.SetVisualizerConsumerActive(false);
+    }
+
+    private void OnThemeOptionChanged(string themeId, string key)
+    {
+        if (!string.Equals(themeId, KomaPlayback.KomaThemeId, StringComparison.Ordinal) ||
+            !string.Equals(key, KomaPlayback.KomaColorModeKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (Dispatcher.UIThread.CheckAccess())
+            UpdateKomaChromeContrast();
+        else
+            Dispatcher.UIThread.Post(UpdateKomaChromeContrast);
+    }
+
+    private void UpdateKomaChromeContrast()
+    {
+        var isKomaPaperWhite = _nowPlayingViewModel is { IsOpen: true, SelectedThemePreset: NowPlayingThemePreset.Koma } &&
+                               ThemeSettingsStore.GetInt(KomaPlayback.KomaThemeId, KomaPlayback.KomaColorModeKey, 0, 0, 1) == 0;
+        NowPlayingForeground.Classes.Set("paper-light", isKomaPaperWhite);
+        ThemePicker.Classes.Set("paper-light", isKomaPaperWhite);
+    }
+
+    private void OnFoliaBackgroundPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property != SilkEffectControl.LastErrorProperty)
+            return;
+
+        LogFoliaError(e.NewValue as string);
+    }
+
+    private void OnFoliaBackgroundInitializationFailed(object? sender, EffectInitializationFailedEventArgs e)
+    {
+        LogFoliaError(e.Message);
+    }
+
+    private void LogFoliaError(string? error)
+    {
+        if (string.IsNullOrWhiteSpace(error) ||
+            string.Equals(_lastLoggedFoliaError, error, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastLoggedFoliaError = error;
+        Log.Warning("NowPlaying Folia/Latent 背景渲染异常: {Error}", error);
     }
 
     private void OnBackgroundSourceImagePropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -167,7 +356,7 @@ public partial class NowPlayingView : UserControl
             return;
 
         CancelPendingBackgroundBlur();
-        _encodedBackgroundSource = null;
+        _backgroundSourceSnapshot = null;
 
         if (e.NewValue is not Bitmap bitmap)
         {
@@ -181,11 +370,9 @@ public partial class NowPlayingView : UserControl
 
         try
         {
-            using var stream = new MemoryStream();
-
-            bitmap.Save(stream, PngBitmapEncoderOptions.Default);
-
-            _encodedBackgroundSource = stream.ToArray();
+            _backgroundSourceSnapshot = StaticImageBlurProcessor.CapturePixels(
+                bitmap,
+                maxWidth: StaticImageBlurProcessor.MaxOutputWidth);
             QueueBackgroundBlur(debounce: false);
         }
         catch
@@ -198,7 +385,7 @@ public partial class NowPlayingView : UserControl
 
     private async void QueueBackgroundBlur(bool debounce = true)
     {
-        var source = _encodedBackgroundSource;
+        var source = _backgroundSourceSnapshot;
         var viewModel = _nowPlayingViewModel;
         if (source is null || viewModel?.IsOpen != true)
             return;
@@ -214,20 +401,16 @@ public partial class NowPlayingView : UserControl
 
             var radius = viewModel.BackgroundBlurRadius;
             var displayWidth = Math.Max(1, SharedBackgroundFrame.Bounds.Width);
-            var png = await Task.Run(
-                () => StaticImageBlurProcessor.CreateBlurredPng(source, radius, displayWidth),
+            var blurred = await Task.Run(
+                () => StaticImageBlurProcessor.CreateBlurredPixels(source, radius, displayWidth),
                 cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
 
-            using var stream = new MemoryStream(png, writable: false);
-            var bitmap = new Bitmap(stream);
             if (cancellation.IsCancellationRequested ||
                 !ReferenceEquals(_backgroundBlurCancellation, cancellation))
-            {
-                bitmap.Dispose();
                 return;
-            }
 
+            var bitmap = StaticImageBlurProcessor.CreateWriteableBitmap(blurred);
             var previous = _cachedBlurredBackground;
             _cachedBlurredBackground = bitmap;
             CachedBackgroundImage.Source = bitmap;
@@ -257,7 +440,7 @@ public partial class NowPlayingView : UserControl
 
     private void ClearCachedBackground()
     {
-        _encodedBackgroundSource = null;
+        _backgroundSourceSnapshot = null;
         CachedBackgroundImage.Source = null;
         _cachedBlurredBackground?.Dispose();
         _cachedBlurredBackground = null;
@@ -265,7 +448,10 @@ public partial class NowPlayingView : UserControl
 
     private void SynchronizeThemeContent(bool immediate = false)
     {
-        if (_nowPlayingViewModel?.IsOpen == true)
+        var isOpen = _nowPlayingViewModel?.IsOpen == true;
+        _snapLayoutAttachment?.SetEnabled(isOpen);
+
+        if (isOpen)
         {
             CancelPendingThemeUnload();
             Root.IsVisible = true;
@@ -308,7 +494,9 @@ public partial class NowPlayingView : UserControl
         _loadedThemePreset = preset;
     }
 
-    private async void ScheduleThemeUnload()
+    private void ScheduleThemeUnload() => _ = ScheduleThemeUnloadAsync();
+
+    private async Task ScheduleThemeUnloadAsync()
     {
         CancelPendingThemeUnload();
 
@@ -333,6 +521,10 @@ public partial class NowPlayingView : UserControl
         }
         catch (OperationCanceledException)
         {
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "延迟卸载 NowPlaying 主题视图失败");
         }
         finally
         {

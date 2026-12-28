@@ -1,3 +1,4 @@
+using KaMusic.Core.Auth;
 using KaMusic.Core.Contracts;
 using KaMusic.Core.Storage;
 using KaMusic.LocalRec;
@@ -8,21 +9,104 @@ using KaMusic.LocalRec.Sources;
 using KaMusic.LocalRec.Storage;
 using KuGou.Net.Abstractions.Models;
 using KuGou.Net.Clients;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace KaMusic.Core.Recommendations;
 
-internal sealed class SqliteLocalRecKeyValueStore(SqliteKvStore kvStore) : ILocalRecKeyValueStore
+internal sealed class SqliteLocalRecKeyValueStore(SqliteKvStore kvStore, CoreStorageContext? storage = null) : ILocalRecKeyValueStore
 {
+    private readonly CoreStorageContext? _storage =
+        storage ?? (ReferenceEquals(kvStore, SqliteKvStore.Default) ? CoreStorageContext.Default : null);
+
     public string? Load(string scope, string key) => kvStore.LoadValue(scope, key);
     public void Save(string scope, string key, string value) => kvStore.SaveValue(scope, key, value);
     public void Delete(string scope, string key) => kvStore.DeleteValue(scope, key);
+
+    public void SaveBatch(string scope, IReadOnlyList<KeyValuePair<string, string>> entries)
+    {
+        if (entries.Count == 0)
+            return;
+
+        if (_storage == null)
+        {
+            foreach (var entry in entries)
+                kvStore.SaveValue(scope, entry.Key, entry.Value);
+            return;
+        }
+
+        _storage.EnsureDatabaseCreated();
+        using var connection = _storage.CreateConnection();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText =
+            """
+            INSERT INTO kv_store (scope, key, value, updated_at)
+            VALUES ($scope, $key, $value, $updatedAt)
+            ON CONFLICT(scope, key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at;
+            """;
+        var pScope = command.Parameters.Add("$scope", SqliteType.Text);
+        var pKey = command.Parameters.Add("$key", SqliteType.Text);
+        var pValue = command.Parameters.Add("$value", SqliteType.Text);
+        var pUpdatedAt = command.Parameters.Add("$updatedAt", SqliteType.Text);
+
+        var updatedAt = CoreStorageContext.FormatDateTime(DateTime.UtcNow);
+        pScope.Value = scope;
+        pUpdatedAt.Value = updatedAt;
+
+        foreach (var entry in entries)
+        {
+            pKey.Value = entry.Key;
+            pValue.Value = entry.Value;
+            command.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+    }
+
+    public int DeleteExpiredByUpdatedAt(string scope, DateTime olderThanUtc)
+    {
+        if (_storage == null)
+            return 0;
+
+        _storage.EnsureDatabaseCreated();
+        using var connection = _storage.CreateConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM kv_store WHERE scope = $scope AND updated_at < $cutoff;";
+        command.Parameters.AddWithValue("$scope", scope);
+        command.Parameters.AddWithValue("$cutoff", CoreStorageContext.FormatDateTime(olderThanUtc));
+        return command.ExecuteNonQuery();
+    }
+}
+
+internal sealed class SessionProtectorLocalRecAdapter(
+    ISessionProtector protector,
+    ILogger logger) : ILocalRecSecretProtector
+{
+    public string Protect(string rawSecret) =>
+        ProtectedSecretCodec.ProtectIfNeeded(protector, rawSecret);
+
+    public string Unprotect(string storedSecret)
+    {
+        if (ProtectedSecretCodec.TryUnprotectOrPlaintext(protector, storedSecret, out var plaintext))
+            return plaintext;
+
+        logger.LogWarning("解密本地推荐平台凭据失败，已忽略损坏密文。");
+        return string.Empty;
+    }
 }
 
 /// <summary>
 ///     本地多平台每日推荐服务（聚合 KaMusic.LocalRec、实例化 SQLite KV、日推缓存与酷狗搜索匹配器）。
 /// </summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Design",
+    "CA1001:Types that own disposable fields should be disposable",
+    Justification = "Only owns an in-memory SemaphoreSlim without AvailableWaitHandle; intentionally not disposed to avoid ObjectDisposedException on in-flight async operations.")]
 public sealed class LocalDailyRecommendService
 {
     private static readonly string[] AllLocalSources = ["all", LocalRecPlatforms.Netease, LocalRecPlatforms.QqMusic, LocalRecPlatforms.YtMusic];
@@ -45,15 +129,19 @@ public sealed class LocalDailyRecommendService
         DailyRecommendCacheService dailyCache,
         ILogger<LocalDailyRecommendService>? logger = null,
         SqliteKvStore? kvStore = null,
-        ICorePreferences? preferences = null)
+        ICorePreferences? preferences = null,
+        ISessionProtector? sessionProtector = null,
+        CoreStorageContext? storage = null)
         : this(
-            new SqliteLocalRecKeyValueStore(kvStore ?? SqliteKvStore.Default),
+            new SqliteLocalRecKeyValueStore(kvStore ?? SqliteKvStore.Default, storage),
             (keyword, pageSize, _) => searchClient.SearchRawAsync(keyword, page: 1, pageSize: pageSize, type: "song"),
             () => httpClientFactory.CreateClient(nameof(LocalDailyRecommendService)),
             dailyCache,
             logger ?? NullLogger<LocalDailyRecommendService>.Instance,
             heartbeatClient: null,
-            preferences: preferences)
+            preferences: preferences,
+            sessionProtector: sessionProtector ?? ProtectedSecretCodec.TryGetStoreProtector(kvStore ?? SqliteKvStore.Default),
+            searchAuthorRawAsync: (keyword, pageSize, _) => searchClient.SearchRawAsync(keyword, page: 1, pageSize: pageSize, type: "author"))
     {
     }
 
@@ -64,9 +152,14 @@ public sealed class LocalDailyRecommendService
         DailyRecommendCacheService dailyCache,
         ILogger<LocalDailyRecommendService> logger,
         INeteaseHeartbeatClient? heartbeatClient = null,
-        ICorePreferences? preferences = null)
+        ICorePreferences? preferences = null,
+        ISessionProtector? sessionProtector = null,
+        KugouRawAuthorSearchDelegate? searchAuthorRawAsync = null)
     {
-        _store = new LocalRecStore(kvStore);
+        var secretAdapter = sessionProtector is not null and not PassThroughSessionProtector
+            ? new SessionProtectorLocalRecAdapter(sessionProtector, logger)
+            : null;
+        _store = new LocalRecStore(kvStore, secretAdapter);
         _dailyCache = dailyCache;
         _preferences = preferences ?? NullCorePreferences.Instance;
         _logger = logger;
@@ -75,7 +168,7 @@ public sealed class LocalDailyRecommendService
         _qqMusic = new QqMusicLocalSource(httpClientFactory, onCredentialRefreshed: _store.SaveCredential);
         _ytMusic = new YtMusicLocalSource(httpClientFactory);
 
-        var matcher = new KugouLocalTrackMatcher(searchRawAsync, _store);
+        var matcher = new KugouLocalTrackMatcher(searchRawAsync, _store, searchAuthorRawAsync);
         _heartbeatBuffer = new NeteaseHeartbeatSessionBuffer(heartbeatClient ?? _netease, matcher);
         _engine = new LocalDailyRecommendEngine(
             _store,
@@ -135,7 +228,12 @@ public sealed class LocalDailyRecommendService
     public void MarkNeteaseHeartbeatDisliked(string? sourceId, string? kugouHash) =>
         _heartbeatBuffer.MarkDisliked(sourceId, kugouHash);
 
-    public void ResetNeteaseHeartbeatBuffer() => _heartbeatBuffer.Reset();
+    public void ResetNeteaseHeartbeatBuffer(bool clearPersistedHistory = false)
+    {
+        _heartbeatBuffer.Reset();
+        if (clearPersistedHistory)
+            _store.ClearHeartbeatRecent();
+    }
 
     public string BuildBoundSignature()
     {
@@ -215,7 +313,7 @@ public sealed class LocalDailyRecommendService
 
         _store.DeleteCredential(norm);
         if (norm == LocalRecPlatforms.Netease)
-            ResetNeteaseHeartbeatBuffer();
+            ResetNeteaseHeartbeatBuffer(clearPersistedHistory: true);
         _dailyCache.Remove(BuildLocalCacheKey(norm));
         _dailyCache.Remove(BuildLocalCacheKey("all"));
     }

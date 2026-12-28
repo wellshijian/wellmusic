@@ -6,6 +6,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 
 namespace AvaloniaLyrics;
 
@@ -42,6 +43,9 @@ public class LyricLineControl : UserControl
 
     public static readonly StyledProperty<KaraokeClipMode> ClipModeProperty =
         AvaloniaProperty.Register<LyricLineControl, KaraokeClipMode>(nameof(ClipMode), KaraokeClipMode.ByTextWidth);
+
+    public static readonly StyledProperty<LyricLineOverflowMode> OverflowModeProperty =
+        AvaloniaProperty.Register<LyricLineControl, LyricLineOverflowMode>(nameof(OverflowMode), LyricLineOverflowMode.Wrap);
 
     public new static readonly StyledProperty<FontFamily> FontFamilyProperty =
         TextBlock.FontFamilyProperty.AddOwner<LyricLineControl>();
@@ -87,12 +91,18 @@ public class LyricLineControl : UserControl
 
     private readonly StackPanel _rootPanel;
     private readonly TextBlock _primaryTextBlock;
+    private readonly SingleLineScrollViewport _primaryTextViewport;
     private readonly AlignedWrapPanel _primaryWordPanel;
+    private readonly SingleLineScrollViewport _primaryWordViewport;
     private readonly TextBlock _translationTextBlock;
+    private readonly SingleLineScrollViewport _translationViewport;
     private readonly AlignedWrapPanel _translationWordPanel;
     private readonly TextBlock _romanizationTextBlock;
+    private readonly SingleLineScrollViewport _romanizationViewport;
     private readonly List<WordVisual> _primaryWordVisuals = [];
     private readonly List<WordVisual> _translationWordVisuals = [];
+    private bool _wordsMaterialized;
+    private TopLevel? _topLevel;
     private TimeSpan _positionAnchor;
     private long _positionAnchorTimestamp;
     private bool _positionFrameQueued;
@@ -100,6 +110,34 @@ public class LyricLineControl : UserControl
     private bool _isApplyingPreset;
     private IActivatableLifetime? _activatableLifetime;
     private bool _isLifetimeBackgrounded;
+    private bool _isHostWindowMinimized;
+    private readonly List<Visual> _visibilityAncestors = [];
+
+    private bool IsBackgroundSuspended =>
+        _isLifetimeBackgrounded || LyricRenderingState.IsBackgroundSuspended || _isHostWindowMinimized;
+
+    private bool IsActiveLine => Line is { } line && ReferenceEquals(line, ActiveLine);
+
+    internal int MaterializedWordVisualCount => _primaryWordVisuals.Count;
+
+    internal bool IsPrimaryWordPanelVisible => _primaryWordPanel.IsVisible;
+
+    internal bool IsPrimaryTextBlockVisible => _primaryTextBlock.IsVisible;
+
+    internal TextWrapping PrimaryTextWrapping => _primaryTextBlock.TextWrapping;
+
+    internal bool PrimaryWordAllowWrapping => _primaryWordPanel.AllowWrapping;
+
+    internal double PrimaryTextScrollOffset => _primaryTextViewport.ScrollOffset;
+
+    internal double PrimaryWordScrollOffset => _primaryWordViewport.ScrollOffset;
+
+    internal double TranslationScrollOffset => _translationViewport.ScrollOffset;
+
+    internal TopLevel? CachedTopLevel => _topLevel;
+
+    internal Control? GetWordVisualControl(int index) =>
+        index >= 0 && index < _primaryWordVisuals.Count ? _primaryWordVisuals[index].Control : null;
 
     private const FontWeight DefaultFontWeight = FontWeight.Bold;
     private const double TranslationStaticOpacity = 0.82d;
@@ -112,6 +150,11 @@ public class LyricLineControl : UserControl
         _primaryWordPanel = CreateWordPanel();
         _translationWordPanel = CreateWordPanel();
 
+        _primaryTextViewport = CreateScrollViewport(_primaryTextBlock);
+        _primaryWordViewport = CreateScrollViewport(_primaryWordPanel);
+        _translationViewport = CreateScrollViewport(_translationTextBlock);
+        _romanizationViewport = CreateScrollViewport(_romanizationTextBlock);
+
         _rootPanel = new StackPanel
         {
             Orientation = Orientation.Vertical,
@@ -119,11 +162,11 @@ public class LyricLineControl : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
-        _rootPanel.Children.Add(_primaryTextBlock);
-        _rootPanel.Children.Add(_primaryWordPanel);
-        _rootPanel.Children.Add(_translationTextBlock);
+        _rootPanel.Children.Add(_primaryTextViewport);
+        _rootPanel.Children.Add(_primaryWordViewport);
+        _rootPanel.Children.Add(_translationViewport);
         _rootPanel.Children.Add(_translationWordPanel);
-        _rootPanel.Children.Add(_romanizationTextBlock);
+        _rootPanel.Children.Add(_romanizationViewport);
         Content = _rootPanel;
 
         _positionAnchor = Position;
@@ -190,6 +233,12 @@ public class LyricLineControl : UserControl
     {
         get => GetValue(ClipModeProperty);
         set => SetValue(ClipModeProperty, value);
+    }
+
+    public LyricLineOverflowMode OverflowMode
+    {
+        get => GetValue(OverflowModeProperty);
+        set => SetValue(OverflowModeProperty, value);
     }
 
     public new FontFamily FontFamily
@@ -289,37 +338,80 @@ public class LyricLineControl : UserControl
 
         if (change.Property == LineProperty || change.Property == WordRenderModeProperty)
         {
-            UpdateLayoutState(rebuildWords: true);
+            if (IsActiveLine)
+            {
+                SyncPositionAnchor();
+                UpdateLayoutState(rebuildWords: true);
+                EnsurePositionClockRunning();
+            }
+            else
+            {
+                StopPositionClock(syncToPosition: false);
+                UpdateLayoutState(rebuildWords: true);
+            }
+
             return;
         }
 
         if (change.Property == PositionProperty)
         {
+            if (!IsActiveLine)
+                return;
+
             SyncPositionAnchor();
             if (!ShouldRunPositionClock())
                 SetRenderPosition(Position);
 
-            if (ReferenceEquals(Line, ActiveLine))
-                RefreshWordProgress();
-
+            RefreshWordProgress();
+            RefreshHorizontalScroll();
             EnsurePositionClockRunning();
             return;
         }
 
         if (change.Property == ActiveLineProperty)
         {
-            UpdateLayoutState(rebuildWords: false);
-            if (!ShouldRunPositionClock())
-                SetRenderPosition(Position);
+            var line = Line;
+            var wasActive = line != null && ReferenceEquals(line, change.OldValue as LyricLine);
+            var isActive = line != null && ReferenceEquals(line, change.NewValue as LyricLine);
+            if (!wasActive && !isActive)
+                return;
 
-            EnsurePositionClockRunning();
+            if (isActive)
+                SyncPositionAnchor();
+            else
+                StopPositionClock(syncToPosition: false);
+
+            UpdateLayoutState(rebuildWords: false);
+            if (isActive)
+                EnsurePositionClockRunning();
             return;
         }
 
-        if (change.Property == IsPositionClockRunningProperty || change.Property == IsVisibleProperty)
+        if (change.Property == IsPositionClockRunningProperty)
         {
+            if (this.IsAttachedToVisualTree())
+            {
+                if (IsPositionClockRunning)
+                    AttachVisibilityMonitoring();
+                else
+                    DetachVisibilityMonitoring();
+            }
+
             if (!ShouldRunPositionClock())
-                StopPositionClock(syncToPosition: true);
+                StopPositionClock(syncToPosition: !IsBackgroundSuspended && IsEffectivelyVisible);
+            else
+                EnsurePositionClockRunning();
+
+            return;
+        }
+
+        if (change.Property == IsVisibleProperty)
+        {
+            if (!IsPositionClockRunning)
+                return;
+
+            if (!ShouldRunPositionClock())
+                StopPositionClock(syncToPosition: !IsBackgroundSuspended && IsEffectivelyVisible);
             else
                 EnsurePositionClockRunning();
 
@@ -343,7 +435,8 @@ public class LyricLineControl : UserControl
             change.Property == SecondaryTopSpacingProperty ||
             change.Property == InactivePrimaryOpacityProperty ||
             change.Property == InactiveSecondaryOpacityProperty ||
-            change.Property == ClipModeProperty)
+            change.Property == ClipModeProperty ||
+            change.Property == OverflowModeProperty)
         {
             UpdateLayoutState(rebuildWords: false);
         }
@@ -352,6 +445,7 @@ public class LyricLineControl : UserControl
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        _topLevel = TopLevel.GetTopLevel(this);
         AttachBackgroundMonitoring();
         SyncPositionAnchor();
         EnsurePositionClockRunning();
@@ -359,6 +453,7 @@ public class LyricLineControl : UserControl
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _topLevel = null;
         DetachBackgroundMonitoring();
         StopPositionClock(syncToPosition: false);
         base.OnDetachedFromVisualTree(e);
@@ -367,17 +462,23 @@ public class LyricLineControl : UserControl
     private void AttachBackgroundMonitoring()
     {
         DetachBackgroundMonitoring();
-        _activatableLifetime = Application.Current?.TryGetFeature<IActivatableLifetime>();
-        if (_activatableLifetime is not null)
+        if (LyricRenderingState.ShouldTrackActivatableLifetime())
         {
-            _activatableLifetime.Activated += OnLifetimeActivated;
-            _activatableLifetime.Deactivated += OnLifetimeDeactivated;
+            _activatableLifetime = Application.Current?.TryGetFeature<IActivatableLifetime>();
+            if (_activatableLifetime is not null)
+            {
+                _activatableLifetime.Activated += OnLifetimeActivated;
+                _activatableLifetime.Deactivated += OnLifetimeDeactivated;
+            }
         }
         LyricRenderingState.BackgroundSuspendedChanged += OnBackgroundSuspendedChanged;
+        if (IsPositionClockRunning)
+            AttachVisibilityMonitoring();
     }
 
     private void DetachBackgroundMonitoring()
     {
+        DetachVisibilityMonitoring();
         LyricRenderingState.BackgroundSuspendedChanged -= OnBackgroundSuspendedChanged;
         if (_activatableLifetime is not null)
         {
@@ -386,6 +487,43 @@ public class LyricLineControl : UserControl
             _activatableLifetime = null;
         }
         _isLifetimeBackgrounded = false;
+    }
+
+    private void AttachVisibilityMonitoring()
+    {
+        DetachVisibilityMonitoring();
+        foreach (var ancestor in this.GetVisualAncestors())
+        {
+            _visibilityAncestors.Add(ancestor);
+            ancestor.PropertyChanged += OnAncestorPropertyChanged;
+            if (ancestor is Window window && window.WindowState == WindowState.Minimized)
+                _isHostWindowMinimized = true;
+        }
+    }
+
+    private void DetachVisibilityMonitoring()
+    {
+        foreach (var ancestor in _visibilityAncestors)
+            ancestor.PropertyChanged -= OnAncestorPropertyChanged;
+        _visibilityAncestors.Clear();
+        _isHostWindowMinimized = false;
+    }
+
+    private void OnAncestorPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty && sender is Window window)
+        {
+            var minimized = window.WindowState == WindowState.Minimized;
+            if (_isHostWindowMinimized == minimized)
+                return;
+
+            _isHostWindowMinimized = minimized;
+            HandleBackgroundStateChanged();
+            return;
+        }
+
+        if (e.Property == IsVisibleProperty)
+            HandleBackgroundStateChanged();
     }
 
     private void OnLifetimeActivated(object? sender, ActivatedEventArgs e)
@@ -410,11 +548,12 @@ public class LyricLineControl : UserControl
         {
             SyncPositionAnchor();
             RefreshWordProgress();
+            RefreshHorizontalScroll();
             EnsurePositionClockRunning();
         }
         else
         {
-            StopPositionClock(syncToPosition: !_isLifetimeBackgrounded && !LyricRenderingState.IsBackgroundSuspended);
+            StopPositionClock(syncToPosition: !IsBackgroundSuspended && IsEffectivelyVisible);
         }
     }
 
@@ -458,12 +597,25 @@ public class LyricLineControl : UserControl
     private void UpdateLayoutState(bool rebuildWords)
     {
         var line = Line;
-        var isActive = ReferenceEquals(line, ActiveLine);
+        var isActive = line != null && ReferenceEquals(line, ActiveLine);
         _rootPanel.Spacing = SectionSpacing;
 
+        var isScrollSingleLine = OverflowMode == LyricLineOverflowMode.ScrollSingleLine;
         var horizontalAlignment = ToHorizontalAlignment(TextAlignment);
         _primaryWordPanel.HorizontalContentAlignment = horizontalAlignment;
+        _primaryWordPanel.AllowWrapping = !isScrollSingleLine;
         _translationWordPanel.HorizontalContentAlignment = horizontalAlignment;
+        _primaryTextViewport.IsScrollEnabled = isScrollSingleLine;
+        _primaryWordViewport.IsScrollEnabled = isScrollSingleLine;
+        _translationViewport.IsScrollEnabled = isScrollSingleLine;
+        _romanizationViewport.IsScrollEnabled = isScrollSingleLine;
+        if (isScrollSingleLine)
+        {
+            _primaryTextViewport.MarkMetricsDirty();
+            _primaryWordViewport.MarkMetricsDirty();
+            _translationViewport.MarkMetricsDirty();
+            _romanizationViewport.MarkMetricsDirty();
+        }
 
         ApplyTextBlockStyle(_primaryTextBlock, PrimaryFontSize, PrimaryForeground, isActive, InactivePrimaryOpacity, DefaultFontWeight, DefaultFontWeight);
         ApplyTextBlockStyle(_translationTextBlock, TranslationFontSize, TranslationForeground, false, TranslationStaticOpacity, FontWeight.Medium, FontWeight.Medium);
@@ -472,32 +624,64 @@ public class LyricLineControl : UserControl
         _primaryTextBlock.Text = line?.Text ?? string.Empty;
         _translationTextBlock.Text = line?.Translation ?? string.Empty;
         _romanizationTextBlock.Text = line?.Romanization ?? string.Empty;
-        _translationTextBlock.Margin = new Thickness(0, SecondaryTopSpacing, 0, 0);
+        _translationViewport.Margin = new Thickness(0, SecondaryTopSpacing, 0, 0);
         _translationWordPanel.Margin = new Thickness(0, SecondaryTopSpacing, 0, 0);
-        _romanizationTextBlock.Margin = new Thickness(0, SecondaryTopSpacing, 0, 0);
+        _romanizationViewport.Margin = new Thickness(0, SecondaryTopSpacing, 0, 0);
 
-        if (rebuildWords)
+        // Defer KaraokeTextBlock materialization until this line is actually active so
+        // offscreen/inactive lines render via the lightweight TextBlock without allocating
+        // hundreds of per-word controls on song load.
+        var showPrimaryWords = isActive && ShowPrimaryText && line is { Words.Count: > 0 } && WordRenderMode != LyricWordRenderMode.Plain;
+        if (showPrimaryWords)
         {
-            RebuildWordVisuals(_primaryWordPanel, _primaryWordVisuals, line?.Words, PrimaryFontSize, PrimaryForeground, PrimaryPlayedForeground);
+            if (rebuildWords || !_wordsMaterialized)
+            {
+                RebuildWordVisuals(_primaryWordPanel, _primaryWordVisuals, line!.Words, PrimaryFontSize, PrimaryForeground, PrimaryPlayedForeground);
+                _wordsMaterialized = true;
+            }
+        }
+        else if (_wordsMaterialized || _primaryWordVisuals.Count > 0)
+        {
+            _primaryWordPanel.Children.Clear();
+            _primaryWordVisuals.Clear();
+            _wordsMaterialized = false;
+        }
+
+        if (_translationWordVisuals.Count > 0 || _translationWordPanel.Children.Count > 0)
+        {
             _translationWordPanel.Children.Clear();
             _translationWordVisuals.Clear();
         }
 
-        var showPrimaryWords = ShowPrimaryText && line is { Words.Count: > 0 } && WordRenderMode != LyricWordRenderMode.Plain;
+        var showPrimaryTextBlock = ShowPrimaryText && !showPrimaryWords && !string.IsNullOrWhiteSpace(line?.Text);
+        var showTranslation = ShowTranslation && !string.IsNullOrWhiteSpace(line?.Translation);
+        var showRomanization = ShowRomanization && !string.IsNullOrWhiteSpace(line?.Romanization);
+
         _primaryWordPanel.IsVisible = showPrimaryWords;
-        _primaryTextBlock.IsVisible = ShowPrimaryText && !showPrimaryWords && !string.IsNullOrWhiteSpace(line?.Text);
+        _primaryWordViewport.IsVisible = showPrimaryWords;
+        _primaryTextBlock.IsVisible = showPrimaryTextBlock;
+        _primaryTextViewport.IsVisible = showPrimaryTextBlock;
 
         _translationWordPanel.IsVisible = false;
-        _translationTextBlock.IsVisible = ShowTranslation && !string.IsNullOrWhiteSpace(line?.Translation);
-        _romanizationTextBlock.IsVisible = ShowRomanization && !string.IsNullOrWhiteSpace(line?.Romanization);
+        _translationTextBlock.IsVisible = showTranslation;
+        _translationViewport.IsVisible = showTranslation;
+        _romanizationTextBlock.IsVisible = showRomanization;
+        _romanizationViewport.IsVisible = showRomanization;
 
-        RefreshWordProgress();
+        if (showPrimaryWords)
+            RefreshWordProgress();
+
+        RefreshHorizontalScroll();
+        if (ShouldRunPositionClock())
+            EnsurePositionClockRunning();
     }
 
     private void RefreshWordProgress()
     {
-        var line = Line;
-        var isActive = ReferenceEquals(line, ActiveLine);
+        if (_primaryWordVisuals.Count == 0)
+            return;
+
+        var isActive = IsActiveLine;
         RefreshWordVisuals(_primaryWordVisuals, _renderPosition, isActive, PrimaryForeground, PrimaryPlayedForeground, 0.34d, WordRenderMode == LyricWordRenderMode.LegacyLift);
     }
 
@@ -516,15 +700,43 @@ public class LyricLineControl : UserControl
         _renderPosition = value;
     }
 
-    private bool ShouldRunPositionClock()
+    internal bool ShouldRunPositionClock()
     {
-        return IsPositionClockRunning &&
-               IsVisible &&
-               !_isLifetimeBackgrounded &&
-               !LyricRenderingState.IsBackgroundSuspended &&
-               ReferenceEquals(Line, ActiveLine) &&
-               _primaryWordVisuals.Count > 0 &&
-               TopLevel.GetTopLevel(this) != null;
+        if (!IsPositionClockRunning || !IsActiveLine)
+            return false;
+
+        var topLevel = _topLevel;
+        return EvaluatePositionClockActive(
+            true,
+            IsVisible,
+            IsEffectivelyVisible,
+            IsBackgroundSuspended,
+            true,
+            _primaryWordVisuals.Count,
+            topLevel != null,
+            (topLevel as Window)?.WindowState,
+            HasScrollableOverflow());
+    }
+
+    internal static bool EvaluatePositionClockActive(
+        bool isPositionClockRunning,
+        bool isVisible,
+        bool isEffectivelyVisible,
+        bool isBackgroundSuspended,
+        bool isActiveLine,
+        int wordVisualCount,
+        bool hasTopLevel,
+        WindowState? hostWindowState,
+        bool hasScrollableOverflow = false)
+    {
+        return isPositionClockRunning &&
+               isVisible &&
+               isEffectivelyVisible &&
+               !isBackgroundSuspended &&
+               isActiveLine &&
+               (wordVisualCount > 0 || hasScrollableOverflow) &&
+               hasTopLevel &&
+               hostWindowState != WindowState.Minimized;
     }
 
     private void EnsurePositionClockRunning()
@@ -532,7 +744,7 @@ public class LyricLineControl : UserControl
         if (_positionFrameQueued || !ShouldRunPositionClock())
             return;
 
-        var topLevel = TopLevel.GetTopLevel(this);
+        var topLevel = _topLevel;
         if (topLevel == null)
             return;
 
@@ -548,6 +760,7 @@ public class LyricLineControl : UserControl
 
         SetRenderPosition(Position);
         RefreshWordProgress();
+        RefreshHorizontalScroll();
     }
 
     private void OnPositionAnimationFrame(TimeSpan timestamp)
@@ -555,7 +768,7 @@ public class LyricLineControl : UserControl
         _positionFrameQueued = false;
         if (!ShouldRunPositionClock())
         {
-            StopPositionClock(syncToPosition: true);
+            StopPositionClock(syncToPosition: !IsBackgroundSuspended && IsEffectivelyVisible);
             return;
         }
 
@@ -563,7 +776,114 @@ public class LyricLineControl : UserControl
         var cappedElapsed = elapsed > MaxPositionClockDrift ? MaxPositionClockDrift : elapsed;
         SetRenderPosition(_positionAnchor + cappedElapsed);
         RefreshWordProgress();
+        RefreshHorizontalScroll();
         EnsurePositionClockRunning();
+    }
+
+    internal bool HasScrollableOverflow()
+    {
+        if (OverflowMode != LyricLineOverflowMode.ScrollSingleLine)
+            return false;
+
+        return (_primaryWordViewport.IsVisible && _primaryWordViewport.OverflowWidth > 0d) ||
+               (_primaryTextViewport.IsVisible && _primaryTextViewport.OverflowWidth > 0d) ||
+               (_translationViewport.IsVisible && _translationViewport.OverflowWidth > 0d) ||
+               (_romanizationViewport.IsVisible && _romanizationViewport.OverflowWidth > 0d);
+    }
+
+    private void RefreshHorizontalScroll()
+    {
+        if (OverflowMode != LyricLineOverflowMode.ScrollSingleLine)
+            return;
+
+        var line = Line;
+        var isActive = IsActiveLine && line != null;
+        if (!isActive)
+        {
+            _primaryWordViewport.ApplyScroll(0d);
+            _primaryTextViewport.ApplyScroll(0d);
+            _translationViewport.ApplyScroll(0d);
+            _romanizationViewport.ApplyScroll(0d);
+            return;
+        }
+
+        if (_primaryWordViewport.IsVisible)
+        {
+            var offset = _primaryWordViewport.OverflowWidth > 0d
+                ? LyricHorizontalScrollCalculator.CalculateWordFollowOffset(
+                    ComputePrimaryWordCursorX(),
+                    _primaryWordViewport.ContentWidth,
+                    _primaryWordViewport.ViewportWidth)
+                : 0d;
+            _primaryWordViewport.ApplyScroll(offset);
+        }
+        else
+        {
+            _primaryWordViewport.ApplyScroll(0d);
+        }
+
+        ApplyTimedViewportScroll(_primaryTextViewport, line!);
+        ApplyTimedViewportScroll(_translationViewport, line!);
+        ApplyTimedViewportScroll(_romanizationViewport, line!);
+    }
+
+    private void ApplyTimedViewportScroll(SingleLineScrollViewport viewport, LyricLine line)
+    {
+        if (!viewport.IsVisible || viewport.OverflowWidth <= 0d)
+        {
+            viewport.ApplyScroll(0d);
+            return;
+        }
+
+        var offset = LyricHorizontalScrollCalculator.CalculateTimedLineOffset(
+            _renderPosition,
+            line.Start,
+            line.Duration,
+            viewport.ContentWidth,
+            viewport.ViewportWidth);
+        viewport.ApplyScroll(offset);
+    }
+
+    private double ComputePrimaryWordCursorX()
+    {
+        var cursorX = 0d;
+        var fallbackLeft = 0d;
+        foreach (var visual in _primaryWordVisuals)
+        {
+            var bounds = visual.Control.Bounds;
+            var width = bounds.Width > 0d ? bounds.Width : visual.Control.DesiredSize.Width;
+            var left = bounds.Width > 0d ? bounds.X : fallbackLeft;
+            fallbackLeft = left + width;
+
+            var progress = LyricProgressCalculator.GetProgress(_renderPosition, visual.Word.Start, visual.Word.Duration);
+            if (progress >= 1d)
+                cursorX = Math.Max(cursorX, left + width);
+            else if (progress > 0d)
+                cursorX = Math.Max(cursorX, left + width * progress);
+        }
+
+        return cursorX;
+    }
+
+    private void OnScrollViewportMetricsChanged()
+    {
+        if (OverflowMode != LyricLineOverflowMode.ScrollSingleLine)
+            return;
+
+        RefreshHorizontalScroll();
+        if (ShouldRunPositionClock())
+            EnsurePositionClockRunning();
+    }
+
+    private SingleLineScrollViewport CreateScrollViewport(Control child)
+    {
+        var viewport = new SingleLineScrollViewport
+        {
+            Child = child,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        viewport.MetricsChanged += OnScrollViewportMetricsChanged;
+        return viewport;
     }
 
     private void RebuildWordVisuals(
@@ -645,6 +965,7 @@ public class LyricLineControl : UserControl
             {
                 case KaraokeTextBlock karaoke:
                     karaoke.FontFamily = FontFamily;
+                    karaoke.FontSize = PrimaryFontSize;
                     karaoke.Progress = progress;
                     karaoke.Foreground = foreground;
                     karaoke.PlayedForeground = playedForeground;
@@ -655,6 +976,7 @@ public class LyricLineControl : UserControl
 
                 case TextBlock textBlock:
                     textBlock.FontFamily = FontFamily;
+                    textBlock.FontSize = PrimaryFontSize;
                     textBlock.Foreground = foreground;
                     textBlock.Opacity = !isActive
                         ? Math.Min(0.84d, unplayedOpacity + 0.18d)
@@ -683,7 +1005,9 @@ public class LyricLineControl : UserControl
         textBlock.FontFamily = FontFamily;
         textBlock.Foreground = foreground;
         textBlock.TextAlignment = TextAlignment;
-        textBlock.TextWrapping = TextWrapping.Wrap;
+        textBlock.TextWrapping = OverflowMode == LyricLineOverflowMode.ScrollSingleLine
+            ? TextWrapping.NoWrap
+            : TextWrapping.Wrap;
         textBlock.HorizontalAlignment = HorizontalAlignment.Stretch;
         textBlock.Opacity = isActive ? 1d : inactiveOpacity;
         textBlock.FontWeight = isActive ? activeWeight : inactiveWeight;

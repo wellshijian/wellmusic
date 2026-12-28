@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using KaMusic.Mobile.ViewModels;
 using KugouAvaloniaPlayer.ViewModels;
@@ -37,8 +38,16 @@ public partial class MobileUserCloudView : UserControl
         if (e.PropertyName != nameof(MobileProfileViewModel.IsLoggedIn))
             return;
 
+        if (DataContext is UserCloudViewModel cloud)
+            cloud.ClearLoadError();
         CloudQuery.Text = "";
         Reload();
+    }
+
+    private void OnErrorBannerRetry(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is UserCloudViewModel cloud)
+            cloud.ClearLoadError();
     }
 
     private void Reload()

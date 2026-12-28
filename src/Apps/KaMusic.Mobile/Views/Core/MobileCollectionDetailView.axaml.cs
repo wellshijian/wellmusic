@@ -30,6 +30,66 @@ public partial class MobileCollectionDetailView : UserControl
         base.OnDetachedFromVisualTree(e);
     }
 
+    private void SyncLoadError()
+    {
+        if (_model is null || !_model.CanRetry)
+        {
+            CollectionErrorBanner.IsVisible = false;
+            return;
+        }
+
+        if (_model.Source is IDetailLoadErrorState detailError)
+        {
+            if (detailError.HasDetailLoadError)
+            {
+                CollectionErrorBanner.Title = string.IsNullOrWhiteSpace(detailError.DetailLoadErrorTitle)
+                    ? "歌曲列表加载失败"
+                    : detailError.DetailLoadErrorTitle;
+                CollectionErrorBanner.Message = string.IsNullOrWhiteSpace(detailError.DetailLoadErrorMessage)
+                    ? "请检查网络连接后重试"
+                    : detailError.DetailLoadErrorMessage;
+                CollectionErrorBanner.IsVisible = true;
+            }
+            else
+            {
+                CollectionErrorBanner.IsVisible = false;
+            }
+            return;
+        }
+
+        if (_model.Source is ILoadErrorState loadError)
+        {
+            if (loadError.HasLoadError)
+            {
+                CollectionErrorBanner.Title = string.IsNullOrWhiteSpace(loadError.LoadErrorTitle)
+                    ? "歌曲列表加载失败"
+                    : loadError.LoadErrorTitle;
+                CollectionErrorBanner.Message = string.IsNullOrWhiteSpace(loadError.LoadErrorMessage)
+                    ? "请检查网络连接后重试"
+                    : loadError.LoadErrorMessage;
+                CollectionErrorBanner.IsVisible = true;
+            }
+            else
+            {
+                CollectionErrorBanner.IsVisible = false;
+            }
+            return;
+        }
+
+        CollectionErrorBanner.IsVisible = false;
+    }
+
+    private void OnRetryLoad(object? sender, RoutedEventArgs e)
+    {
+        if (_model?.Source is IDetailLoadErrorState detailError)
+            detailError.ClearDetailLoadError();
+        else if (_model?.Source is ILoadErrorState loadError)
+            loadError.ClearLoadError();
+
+        SyncLoadError();
+        _model?.Retry();
+    }
+
     protected override void OnDataContextChanged(EventArgs e)
     {
         base.OnDataContextChanged(e);
@@ -42,7 +102,10 @@ public partial class MobileCollectionDetailView : UserControl
         if (_model is not null)
             _model.Source.PropertyChanged -= OnSourceChanged;
         if (DataContext is not PageViewModelBase source)
+        {
+            CollectionErrorBanner.IsVisible = false;
             return;
+        }
         if (_model?.Source != source)
         {
             Detail.DataContext = _model = new MobilePlaylistDetail(source);
@@ -50,6 +113,7 @@ public partial class MobileCollectionDetailView : UserControl
         }
         source.PropertyChanged += OnSourceChanged;
         _model.Refresh();
+        SyncLoadError();
     }
 
     private void OnSourceChanged(object? sender, PropertyChangedEventArgs e)
@@ -58,9 +122,24 @@ public partial class MobileCollectionDetailView : UserControl
             or nameof(OnlineCollectionDetailViewModel.IsLoading) or nameof(SingerViewModel.IsLoadingAlbumSongs)
             or nameof(SingerViewModel.IsLoadingMoreAlbumSongs) or nameof(SingerViewModel.AlbumDetailTitle)
             or nameof(SingerViewModel.AlbumDetailSubTitle) or nameof(SingerViewModel.AlbumDetailCover))
+        {
             _model?.Refresh();
+        }
         else if (e.PropertyName == nameof(LocalMusicLibraryViewModel.PendingSongLocateRequest))
+        {
             LocateSong();
+        }
+
+        if (string.IsNullOrEmpty(e.PropertyName) ||
+            e.PropertyName is nameof(IDetailLoadErrorState.HasDetailLoadError)
+                or nameof(IDetailLoadErrorState.DetailLoadErrorTitle)
+                or nameof(IDetailLoadErrorState.DetailLoadErrorMessage)
+                or nameof(ILoadErrorState.HasLoadError)
+                or nameof(ILoadErrorState.LoadErrorTitle)
+                or nameof(ILoadErrorState.LoadErrorMessage))
+        {
+            SyncLoadError();
+        }
     }
 
     private void LocateSong()

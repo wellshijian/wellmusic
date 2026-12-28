@@ -247,21 +247,24 @@ public partial class SimpleAudioPlayer : IDisposable
             return FailStreamLoad(sourceDescription, openError);
         }
 
-        if (Volatile.Read(ref _state.LoadGeneration) != generation || Stream != createdStream)
+        lock (BassDeviceGate)
         {
-            return false;
-        }
+            if (Volatile.Read(ref _state.LoadGeneration) != generation || Stream != createdStream)
+            {
+                return false;
+            }
 
-        if (_state.Playback?.AsioOutput == null)
-        {
-            SyncProcedure endSync = EndSync;
-            EndSyncProc = endSync;
-            Bass.ChannelSetSync(createdStream, SyncFlags.End, 0, endSync, generation);
+            if (_state.Playback?.AsioOutput == null)
+            {
+                SyncProcedure endSync = EndSync;
+                EndSyncProc = endSync;
+                EndSyncHandle = Bass.ChannelSetSync(createdStream, SyncFlags.End, 0, endSync, generation);
 
-            // 监听输出设备失效（如蓝牙断开、系统休眠唤醒或 CoreAudio/WASAPI 重置），在独立线程自动恢复播放设备。
-            SyncProcedure deviceFailSync = DeviceFailSync;
-            DeviceFailSyncProc = deviceFailSync;
-            Bass.ChannelSetSync(createdStream, SyncFlags.Stop | SyncFlags.Thread, 0, deviceFailSync, generation);
+                // 监听输出设备失效（如蓝牙断开、系统休眠唤醒或 CoreAudio/WASAPI 重置），在独立线程自动恢复播放设备。
+                SyncProcedure deviceFailSync = DeviceFailSync;
+                DeviceFailSyncProc = deviceFailSync;
+                DeviceFailSyncHandle = Bass.ChannelSetSync(createdStream, SyncFlags.Stop | SyncFlags.Thread, 0, deviceFailSync, generation);
+            }
         }
 
         lock (_state.EffectsGate)
@@ -522,8 +525,13 @@ public partial class SimpleAudioPlayer : IDisposable
     {
         int stream;
         int sourceStream;
+        int endSyncHandle;
+        int deviceFailSyncHandle;
+        int stereoDspHandle;
+        int limiterDspHandle;
         AsioOutput? asioOutput;
         SyncProcedure? endSync;
+        SyncProcedure? deviceFailSync;
         IDisposable? streamSourceOwner;
         IAbortableStreamSource? pendingAbortable;
         lock (BassDeviceGate)
@@ -536,6 +544,9 @@ public partial class SimpleAudioPlayer : IDisposable
             sourceStream = SourceStream;
             asioOutput = _state.Playback?.AsioOutput;
             endSync = EndSyncProc;
+            deviceFailSync = DeviceFailSyncProc;
+            endSyncHandle = EndSyncHandle;
+            deviceFailSyncHandle = DeviceFailSyncHandle;
             _state.Playback = null;
             Stream = 0;
             SourceStream = 0;
@@ -551,8 +562,12 @@ public partial class SimpleAudioPlayer : IDisposable
             _state.ReloadableSourcePath = null;
             EndSyncProc = null;
             DeviceFailSyncProc = null;
+            EndSyncHandle = 0;
+            DeviceFailSyncHandle = 0;
             lock (_state.EffectsGate)
             {
+                stereoDspHandle = StereoDspHandle;
+                limiterDspHandle = LimiterDspHandle;
                 PeakEqHandle = 0;
                 StereoDspHandle = 0;
                 ReverbHandle = 0;
@@ -566,32 +581,96 @@ public partial class SimpleAudioPlayer : IDisposable
             }
         }
 
-        // 先唤醒可能阻塞在 Read 回调里的自定义流（含正在锁外打开中的流），避免 Bass.StreamFree 或并发 Load 卡住。
-        pendingAbortable?.Abort();
-        if (streamSourceOwner is IAbortableStreamSource abortable)
-        {
-            abortable.Abort();
-        }
+        var hasTeardownWork = pendingAbortable != null || stream != 0 || asioOutput != null || streamSourceOwner != null;
+        if (!hasTeardownWork)
+            return;
 
-        if (stream != 0)
+        Interlocked.Increment(ref _activeStopCount);
+        var abortable = streamSourceOwner as IAbortableStreamSource;
+        try
         {
-            if (asioOutput == null)
-                Bass.ChannelStop(stream);
-            if (!Bass.StreamFree(stream) && sourceStream != 0)
-                Bass.StreamFree(sourceStream);
-            GC.KeepAlive(endSync);
-        }
-
-        if (asioOutput != null && OperatingSystem.IsWindows())
-        {
-            lock (BassDeviceGate)
+            // 先唤醒仍在锁外打开中的并发 Load 源，避免阻塞新流加载。
+            if (pendingAbortable != null)
             {
-                asioOutput.ReleaseSource();
-                ReleaseUnusedAsioOutput(asioOutput);
+                _activeStopStage = "PendingAbort";
+                pendingAbortable.Abort();
+            }
+
+            if (stream != 0)
+            {
+                if (asioOutput == null)
+                {
+                    if (Bass.ChannelIsActive(stream) is PlaybackState.Playing or PlaybackState.Stalled)
+                    {
+                        // 1. 先暂停输出通道以静默 BASS 活跃播放/DSP 混音（实测 ChannelPause 不会因阻塞中的 Read 回调死锁），
+                        //    对齐 Android 上已验证正常的「先暂停再切歌」路径。
+                        _activeStopStage = "ChannelPause";
+                        Bass.ChannelPause(stream);
+                    }
+
+                    // 2. 唤醒可能阻塞在自定义 Read 回调里的流，避免随后的 ChannelRemoveSync/DSP、ChannelStop 或 StreamFree 等待解码锁卡死。
+                    if (abortable != null)
+                    {
+                        _activeStopStage = "AbortSource";
+                        abortable.Abort();
+                    }
+
+                    // 3. 显式摘除托管 Sync/DSP 回调后再停止并释放原生流句柄。
+                    _activeStopStage = "RemoveSyncDsp";
+                    if (endSyncHandle != 0)
+                        Bass.ChannelRemoveSync(stream, endSyncHandle);
+                    if (deviceFailSyncHandle != 0)
+                        Bass.ChannelRemoveSync(stream, deviceFailSyncHandle);
+                    if (stereoDspHandle != 0)
+                        Bass.ChannelRemoveDSP(stream, stereoDspHandle);
+                    if (limiterDspHandle != 0)
+                        Bass.ChannelRemoveDSP(stream, limiterDspHandle);
+
+                    _activeStopStage = "ChannelStop";
+                    Bass.ChannelStop(stream);
+                }
+                else if (abortable != null)
+                {
+                    _activeStopStage = "AbortSource";
+                    abortable.Abort();
+                }
+
+                _activeStopStage = "StreamFree";
+                if (!Bass.StreamFree(stream) && sourceStream != 0)
+                    Bass.StreamFree(sourceStream);
+
+                GC.KeepAlive(endSync);
+                GC.KeepAlive(deviceFailSync);
+                GC.KeepAlive(_stereoDspProc);
+                GC.KeepAlive(_outputLimiterProc);
+            }
+            else if (abortable != null)
+            {
+                _activeStopStage = "AbortSource";
+                abortable.Abort();
+            }
+
+            if (asioOutput != null && OperatingSystem.IsWindows())
+            {
+                _activeStopStage = "ReleaseAsio";
+                lock (BassDeviceGate)
+                {
+                    asioOutput.ReleaseSource();
+                    ReleaseUnusedAsioOutput(asioOutput);
+                }
+            }
+
+            if (streamSourceOwner != null)
+            {
+                _activeStopStage = "DisposeOwner";
+                streamSourceOwner.Dispose();
             }
         }
-
-        streamSourceOwner?.Dispose();
+        finally
+        {
+            if (Interlocked.Decrement(ref _activeStopCount) == 0)
+                _activeStopStage = "Idle";
+        }
     }
 
     public static void Free()
@@ -781,6 +860,7 @@ public partial class SimpleAudioPlayer : IDisposable
     public void Dispose()
     {
         Stop();
+        GC.SuppressFinalize(this);
     }
 
     private void UpdateActualVolume()
@@ -798,7 +878,7 @@ public partial class SimpleAudioPlayer : IDisposable
         {
             var hasSpatialFx = StereoWidth > 0.001f || ReverbAmount > 0.001f || ChorusMix > 0.001f || EchoMix > 0.001f;
             var toneHeadroom = TransitionToneDepth > 0.001f ? 0.9f : 1.0f;
-            var headroom = hasSpatialFx || CurrentEq.Any(g => g > 3f) ? 0.8f : 1.0f;
+            var headroom = hasSpatialFx || HasBoostedEqBand(CurrentEq) ? 0.8f : 1.0f;
             var actualVolume = (float)Math.Pow(UserVolume, 2) * VolumeNormalizationGain * headroom * toneHeadroom *
                                Math.Clamp(TransitionGain, 0f, 1.25f);
             // The composite gain can exceed 1.0 (normalization x transition x user volume). Digital
@@ -806,6 +886,19 @@ public partial class SimpleAudioPlayer : IDisposable
             // the output limiter, so clamp it to 1.0 to keep the limiter effective.
             Bass.ChannelSetAttribute(stream, ChannelAttribute.Volume, Math.Clamp(actualVolume, 0f, 1f));
         }
+    }
+
+    private static bool HasBoostedEqBand(float[] eq)
+    {
+        for (var i = 0; i < eq.Length; i++)
+        {
+            if (eq[i] > 3f)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void ApplyPlaybackSpeed()

@@ -8,7 +8,7 @@ namespace KaMusic.Cli.Services;
 
 /// <summary>
 ///     终端版与桌面端共享的本地音乐库适配层：核心 SQLite 读写与音频扫描委托至 <see cref="LocalMusicLibraryService" />，
-///     并保留 Linux 系统 SQLite 加载器与异步线程池隔离以避免阻塞 TUI 主循环。
+///     并保留异步线程池隔离以避免阻塞 TUI 主循环。
 /// </summary>
 internal sealed class TerminalLocalMusicService
 {
@@ -25,18 +25,6 @@ internal sealed class TerminalLocalMusicService
         IgnoreInaccessible = true,
         AttributesToSkip = FileAttributes.ReparsePoint
     };
-
-#if KUGOU_SYSTEM_SQLITE
-    static TerminalLocalMusicService()
-    {
-        System.Runtime.InteropServices.NativeLibrary.SetDllImportResolver(
-            typeof(SQLitePCL.SQLite3Provider_sqlite3).Assembly,
-            (name, assembly, searchPath) => name == "sqlite3"
-                ? System.Runtime.InteropServices.NativeLibrary.Load("libsqlite3.so.0", assembly, searchPath)
-                : IntPtr.Zero);
-        SQLitePCL.Batteries_V2.Init();
-    }
-#endif
 
     public static readonly string DefaultDatabasePath = CoreStorageContext.Default.DatabasePath;
 
@@ -67,7 +55,7 @@ internal sealed class TerminalLocalMusicService
         }
     }
 
-    // 同步打开共享 wellmusic.db 连接（供听歌记录等后台写入复用）；访问本静态成员会先触发上方的系统 SQLite 提供程序初始化。
+    // 同步打开共享 wellmusic.db 连接（供听歌记录等后台写入复用）；Linux 系统 SQLite 提供程序已在程序集模块初始化阶段注册。
     public static SqliteConnection OpenSharedConnection(string? databasePath = null)
     {
         var path = string.IsNullOrWhiteSpace(databasePath) ? DefaultDatabasePath : databasePath;

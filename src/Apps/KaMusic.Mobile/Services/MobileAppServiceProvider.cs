@@ -37,6 +37,10 @@ public sealed partial class MobileAppServiceProvider
             nameof(CreateRoot),
             kind: RootKinds.Internal | RootKinds.Partial | RootKinds.Method)
         .Bind<MobileAppRoot>().To<MobileAppRoot>()
+        .Root<MobileHeadlessPlaybackRoot>(
+            nameof(CreateHeadlessPlaybackRoot),
+            kind: RootKinds.Internal | RootKinds.Partial | RootKinds.Method)
+        .Bind<MobileHeadlessPlaybackRoot>().To<MobileHeadlessPlaybackRoot>()
 
         .RootArg<ILoggerFactory>("loggerFactory")
         .RootArg<Dispatcher>("uiDispatcher")
@@ -77,9 +81,8 @@ public sealed partial class MobileAppServiceProvider
         .Bind<CloudListeningSyncService>().As(Singleton).To((KaMusicRuntime rt, IMessenger messenger) =>
             CoreHistoryExtensions.AttachAuthStateMessenger(rt.CloudListeningSync, messenger))
         .Bind<PlaybackHistoryService>().To((KaMusicRuntime rt) => rt.PlaybackHistory)
-        .Bind<ITrackSourceRecoveryService>().To((KaMusicRuntime rt) => rt.TrackSourceRecovery)
-        .Bind<PlaybackQueueCacheStore>().To((KaMusicRuntime rt) => rt.QueueCacheStore)
         .Bind<IPlaybackCoordinator>().To((KaMusicRuntime rt) => rt.PlaybackCoordinator)
+        .Bind<PlaybackEngine>().To((KaMusicRuntime rt) => rt.PlaybackEngine)
         .Bind<LyricsService>().As(Singleton).To((KaMusicRuntime rt, ILogger<LyricsService> logger) =>
             LyricsService.CreateWithRepository(rt.Lyrics, logger))
 
@@ -107,15 +110,11 @@ public sealed partial class MobileAppServiceProvider
         .Bind<IDiscoverTagViewModelFactory>().To<DiscoverTagViewModelFactory>()
         .Bind<IOnlineCollectionDetailViewModelFactory>().To<OnlineCollectionDetailViewModelFactory>()
 
-        .Bind<PlaybackQueueManager>().As(Singleton).To<PlaybackQueueManager>()
-        .Bind<PlaybackQueueCacheService>().As(Singleton).To<PlaybackQueueCacheService>()
+        .Bind<PlaybackQueueManager>().As(Singleton).To((PlaybackEngine engine) => new PlaybackQueueManager(engine.Queue))
         .Bind<FavoritePlaylistService>().As(Singleton).To<FavoritePlaylistService>()
         .Bind<PersonalFmUiOptions>().As(Singleton).To(_ => new PersonalFmUiOptions(EnableHeartbeatInMainFm: false))
         .Bind<PersonalFmService>().As(Singleton).To<PersonalFmService>()
-        .Bind<PlaybackAudioEffectsService>().As(Singleton).To<PlaybackAudioEffectsService>()
         .Bind<PlaybackVisualizerService>().As(Singleton).To<PlaybackVisualizerService>()
-        .Bind<IPlaybackSourceRecoveryService>().As(Singleton).To<PlaybackSourceRecoveryService>()
-        .Bind<ITransitionAnalysisService>().As(Singleton).To<ManagedBassTransitionAnalysisService>()
         .Bind<PlayerViewModel>().As(Singleton).To<PlayerViewModel>()
         .Bind<IPlaybackCommands>().To((PlayerViewModel playerViewModel) => playerViewModel)
 
@@ -144,6 +143,11 @@ public sealed partial class MobileAppServiceProvider
         Dispatcher uiDispatcher,
         IMobilePlatformServices platform);
 
+    internal partial MobileHeadlessPlaybackRoot CreateHeadlessPlaybackRoot(
+        ILoggerFactory loggerFactory,
+        Dispatcher uiDispatcher,
+        IMobilePlatformServices platform);
+
     private static KaMusicRuntime CreateRuntime(
         ILoggerFactory loggerFactory,
         ICorePreferences preferences,
@@ -157,7 +161,8 @@ public sealed partial class MobileAppServiceProvider
             HttpClientFactory = p.IsHeadlessTest ? new OfflineHttpClientFactory() : null,
             KugouHttpMessageHandler = p.IsHeadlessTest ? new OfflineHandler() : null,
             LoggerFactory = loggerFactory,
-            ClientName = ListeningClients.Mobile
+            ClientName = ListeningClients.Mobile,
+            PlaybackEngineOptions = PlaybackEngineOptions.CreateGuiDefault()
         });
 
     private sealed class OfflineHandler : HttpMessageHandler
@@ -171,6 +176,11 @@ public sealed partial class MobileAppServiceProvider
         public HttpClient CreateClient(string name) => new(new OfflineHandler(), disposeHandler: true);
     }
 }
+
+public sealed record MobileHeadlessPlaybackRoot(
+    KaMusicRuntime Runtime,
+    PlayerViewModel Player,
+    ISystemMediaSessionService MediaSession);
 
 public sealed record MobileAppRoot(
     MobileShellViewModel ShellViewModel,

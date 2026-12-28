@@ -23,12 +23,17 @@ public sealed record AccentOption(VelaAccent Accent, string Name)
     public IBrush Swatch { get; } = new SolidColorBrush(VelaAccentPalettes.Get(Accent, false).Accent);
 }
 
+[System.Diagnostics.CodeAnalysis.SuppressMessage(
+    "Design",
+    "CA1001:Types that own disposable fields should be disposable",
+    Justification = "Only owns an in-memory SemaphoreSlim without AvailableWaitHandle; intentionally not disposed to avoid ObjectDisposedException on in-flight async operations.")]
 public sealed partial class MobileSettingsViewModel : PageViewModelBase
 {
     private const string AppearanceScope = "KaMusic.Mobile";
     private readonly PlaybackSettingsService _playback;
     private readonly MobileAppUpdateService _updates;
     private readonly IKugouToastManager _toasts;
+    private readonly IKugouDialogManager _dialogs;
     private readonly IMobilePlatformServices _platform;
     private readonly DualTrackAudioPlayer _audio;
     private readonly EqSettingsViewModel _equalizer;
@@ -40,7 +45,7 @@ public sealed partial class MobileSettingsViewModel : PageViewModelBase
     private string _previousPreset = "自定义";
 
     public MobileSettingsViewModel(PlaybackSettingsService playback, MobileAppUpdateService updates,
-        IKugouToastManager toasts, IMobilePlatformServices platform,
+        IKugouToastManager toasts, IKugouDialogManager dialogs, IMobilePlatformServices platform,
         IPlaybackCoordinator coordinator, EqSettingsViewModel equalizer, PlayerViewModel player,
         MobileNavigationService navigation, MobileCustomDailySettingsViewModel customDaily,
         MobileMultiPlatformDailyViewModel multiPlatformDaily)
@@ -48,6 +53,7 @@ public sealed partial class MobileSettingsViewModel : PageViewModelBase
         _playback = playback;
         _updates = updates;
         _toasts = toasts;
+        _dialogs = dialogs;
         _platform = platform;
         _audio = coordinator.Player;
         _equalizer = equalizer;
@@ -459,8 +465,32 @@ public sealed partial class MobileSettingsViewModel : PageViewModelBase
     [ObservableProperty] public partial string AudioCacheSize { get; private set; } = "计算中…";
 
     [RelayCommand] private Task RefreshCacheSizesAsync() => UpdateCachesAsync(null);
-    [RelayCommand] private Task ClearImageCacheAsync() => UpdateCachesAsync(CacheKind.Image);
-    [RelayCommand] private Task ClearAudioCacheAsync() => UpdateCachesAsync(CacheKind.Audio);
+
+    [RelayCommand]
+    private async Task ClearImageCacheAsync()
+    {
+        var confirmed = await _dialogs.ConfirmDestructiveAsync(
+            "清理图片缓存？",
+            "将清理已缓存的封面与图片文件，后续浏览时会重新下载，不会影响歌单与本地音乐。",
+            "清理缓存");
+        if (!confirmed)
+            return;
+
+        await UpdateCachesAsync(CacheKind.Image);
+    }
+
+    [RelayCommand]
+    private async Task ClearAudioCacheAsync()
+    {
+        var confirmed = await _dialogs.ConfirmDestructiveAsync(
+            "清理音频缓存？",
+            "将清理已缓存的在线试听音频，下次播放时需要重新缓冲，不会删除本地音乐文件。",
+            "清理缓存");
+        if (!confirmed)
+            return;
+
+        await UpdateCachesAsync(CacheKind.Audio);
+    }
 
     private enum CacheKind { Image, Audio }
 
