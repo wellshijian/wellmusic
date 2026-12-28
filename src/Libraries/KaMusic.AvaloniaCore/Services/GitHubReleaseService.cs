@@ -55,7 +55,8 @@ public sealed partial class GitHubReleaseService(
     IHttpClientFactory httpClientFactory,
     ILogger<GitHubReleaseService> logger) : IGitHubReleaseService
 {
-    private const string ReleasesApi = "https://api.github.com/repos/Linsxyx/KugouMusic.NET/releases";
+    private const string ReleasesApi = "https://api.github.com/repos/wellshijian/wellmusic/releases";
+    private const string ReleaseNotesFeedUrl = "https://github.com/wellshijian/wellmusic/releases/latest/download/release-notes.json";
     private const string EmptySummaryFallback = "该版本暂未填写发布说明。";
 
     public async Task<IReadOnlyList<GitHubReleaseInfo>> GetRecentReleasesAsync(
@@ -69,6 +70,22 @@ public sealed partial class GitHubReleaseService(
         {
             var fetchCount = Math.Clamp(count * 3, count, 30);
             using var client = httpClientFactory.CreateClient(nameof(GitHubReleaseService));
+            var mirrorJson = await MirrorFailoverClient.FetchStringWithFailoverAsync(
+                client,
+                ReleaseNotesFeedUrl,
+                logger,
+                cancellationToken);
+            if (!string.IsNullOrWhiteSpace(mirrorJson))
+            {
+                using var mirrorDoc = JsonDocument.Parse(mirrorJson);
+                if (mirrorDoc.RootElement.ValueKind == JsonValueKind.Array)
+                {
+                    var mirrorReleases = ParseReleaseFeed(mirrorDoc.RootElement, count);
+                    if (mirrorReleases.Count > 0)
+                        return mirrorReleases;
+                }
+            }
+
             using var doc = await GetReleaseFeedAsync(client, "1.0", fetchCount, cancellationToken);
             if (doc.RootElement.ValueKind != JsonValueKind.Array)
                 return [];
@@ -127,7 +144,7 @@ public sealed partial class GitHubReleaseService(
         HttpClient client, string appVersion, int count, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{ReleasesApi}?per_page={count}");
-        request.Headers.UserAgent.ParseAdd($"KA-Music/{appVersion}");
+        request.Headers.UserAgent.ParseAdd($"WELL-MUSIC/{appVersion}");
         request.Headers.Accept.ParseAdd("application/vnd.github+json");
 
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);

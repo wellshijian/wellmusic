@@ -180,187 +180,78 @@ def replace_in_file(path: Path, replacements: Iterable[tuple[str, str]], regex_s
     return True
 
 
-def write_mirror_downloader() -> bool:
+def write_mirror_failover_client() -> bool:
     nodes_cs = ",\n".join(
         f'        new("{name}", "{prefix}")' for name, prefix in MIRROR_NODES
     )
     content = f"""using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
-using Velopack.Sources;
 
 namespace KugouAvaloniaPlayer.Services;
 
 /// <summary>
-/// 多节点高速下载器：支持连接与响应超时 6 秒自动无感切换，保留 Velopack 原生 SHA-256 校验。
+/// 多节点高速网络故障转移工具：支持连接与响应超时 6 秒自动无感切换。
 /// </summary>
-internal sealed class GitHubMirrorDownloader : IFileDownloader
+internal static class MirrorFailoverClient
 {{
     internal sealed record MirrorNode(string Name, string Prefix);
 
-    private static readonly TimeSpan NodeTimeout = TimeSpan.FromSeconds(6);
+    internal static readonly TimeSpan NodeTimeout = TimeSpan.FromSeconds(6);
 
     internal static readonly MirrorNode[] DefaultNodes =
     [
 {nodes_cs}
     ];
 
-    private static readonly SocketsHttpHandler SharedHandler = new()
+    internal static IReadOnlyList<(string NodeName, string Url)> BuildCandidateUrls(string url)
     {{
-        ConnectTimeout = NodeTimeout,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-        AllowAutoRedirect = true,
-        MaxAutomaticRedirections = 10
-    }};
+        if (!url.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase) &&
+            !url.StartsWith("https://raw.githubusercontent.com/", StringComparison.OrdinalIgnoreCase))
+        {{
+            return [("直连", url)];
+        }}
 
-    private static readonly HttpClient SharedClient = new(SharedHandler)
-    {{
-        Timeout = Timeout.InfiniteTimeSpan
-    }};
+        var list = new List<(string, string)>(DefaultNodes.Length);
+        foreach (var node in DefaultNodes)
+        {{
+            list.Add((node.Name, string.IsNullOrEmpty(node.Prefix) ? url : node.Prefix + url));
+        }}
 
-    private readonly ILogger? _logger;
-
-    public GitHubMirrorDownloader(ILogger? logger = null)
-    {{
-        _logger = logger;
+        return list;
     }}
 
-    public async Task DownloadFile(
-        string url,
-        string targetFile,
-        Action<int> progress,
-        IDictionary<string, string>? headers = null,
-        double timeout = 30,
-        CancellationToken cancelToken = default)
+    internal static HttpRequestMessage CreateRequest(string url, IDictionary<string, string>? headers = null)
     {{
-        var targetDir = Path.GetDirectoryName(targetFile);
-        if (!string.IsNullOrWhiteSpace(targetDir))
-            Directory.CreateDirectory(targetDir);
-
-        var tempFile = targetFile + ".tmp";
-        var candidates = BuildCandidateUrls(url);
-        Exception? lastException = null;
-
-        foreach (var (nodeName, candidateUrl) in candidates)
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.UserAgent.ParseAdd("WELL-MUSIC/1.0");
+        if (headers is not null)
         {{
-            try
+            foreach (var kv in headers)
             {{
-                using var request = CreateRequest(candidateUrl, headers);
-                using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
-                headerCts.CancelAfter(NodeTimeout);
-
-                using var response = await SharedClient.SendAsync(
-                    request,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    headerCts.Token).ConfigureAwait(false);
-                response.EnsureSuccessStatusCode();
-                EnsureNotHtmlError(response, candidateUrl);
-
-                var totalBytes = response.Content.Headers.ContentLength ?? -1L;
-                await using var netStream = await response.Content.ReadAsStreamAsync(headerCts.Token).ConfigureAwait(false);
-                await using (var fs = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
-                {{
-                    var buffer = new byte[81920];
-                    long readTotal = 0;
-                    var lastPercent = -1;
-
-                    while (true)
-                    {{
-                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
-                        readCts.CancelAfter(NodeTimeout);
-                        var bytesRead = await netStream.ReadAsync(buffer.AsMemory(0, buffer.Length), readCts.Token).ConfigureAwait(false);
-                        if (bytesRead <= 0)
-                            break;
-
-                        await fs.WriteAsync(buffer.AsMemory(0, bytesRead), cancelToken).ConfigureAwait(false);
-                        readTotal += bytesRead;
-
-                        if (totalBytes > 0)
-                        {{
-                            var percent = (int)Math.Clamp(readTotal * 100L / totalBytes, 0, 100);
-                            if (percent != lastPercent)
-                            {{
-                                lastPercent = percent;
-                                progress?.Invoke(percent);
-                            }}
-                        }}
-                    }}
-                }}
-
-                if (File.Exists(targetFile))
-                    File.Delete(targetFile);
-                File.Move(tempFile, targetFile);
-                progress?.Invoke(100);
-                _logger?.LogInformation("下载通道命中 [{{Node}}]: {{Url}}", nodeName, candidateUrl);
-                return;
-            }}
-            catch (OperationCanceledException) when (cancelToken.IsCancellationRequested)
-            {{
-                SafeDelete(tempFile);
-                throw;
-            }}
-            catch (Exception ex)
-            {{
-                SafeDelete(tempFile);
-                lastException = ex;
-                _logger?.LogWarning("下载通道 [{{Node}}] 不可用或超时，自动切换下一节点: {{Reason}}", nodeName, ex.Message);
+                request.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
             }}
         }}
 
-        throw new HttpRequestException($"所有下载通道均不可用: {{url}}", lastException);
+        return request;
     }}
 
-    public async Task<byte[]> DownloadBytes(
-        string url,
-        IDictionary<string, string>? headers = null,
-        double timeout = 30)
+    internal static void EnsureNotHtmlError(HttpResponseMessage response, string url)
     {{
-        var candidates = BuildCandidateUrls(url);
-        Exception? lastException = null;
-
-        foreach (var (nodeName, candidateUrl) in candidates)
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (!string.IsNullOrWhiteSpace(mediaType) &&
+            mediaType.Contains("html", StringComparison.OrdinalIgnoreCase) &&
+            !url.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
         {{
-            try
-            {{
-                using var request = CreateRequest(candidateUrl, headers);
-                using var cts = new CancellationTokenSource(NodeTimeout);
-                using var response = await SharedClient.SendAsync(
-                    request,
-                    HttpCompletionOption.ResponseHeadersRead,
-                    cts.Token).ConfigureAwait(false);
-                response.EnsureSuccessStatusCode();
-                EnsureNotHtmlError(response, candidateUrl);
-
-                var data = await response.Content.ReadAsByteArrayAsync(cts.Token).ConfigureAwait(false);
-                _logger?.LogInformation("资源校验通过 [{{Node}}]: {{Url}}", nodeName, candidateUrl);
-                return data;
-            }}
-            catch (Exception ex)
-            {{
-                lastException = ex;
-                _logger?.LogWarning("通道 [{{Node}}] 请求失败，切换下一节点: {{Reason}}", nodeName, ex.Message);
-            }}
+            throw new InvalidOperationException($"节点返回无效 HTML 响应 ({{mediaType}})");
         }}
-
-        throw new HttpRequestException($"所有下载通道均不可用: {{url}}", lastException);
     }}
 
-    public async Task<string> DownloadString(
-        string url,
-        IDictionary<string, string>? headers = null,
-        double timeout = 30)
-    {{
-        var bytes = await DownloadBytes(url, headers, timeout).ConfigureAwait(false);
-        return Encoding.UTF8.GetString(bytes);
-    }}
-
-    public static async Task<string?> FetchStringWithFailoverAsync(
+    internal static async Task<string?> FetchStringWithFailoverAsync(
         HttpClient client,
         string url,
         ILogger? logger = null,
@@ -397,69 +288,198 @@ internal sealed class GitHubMirrorDownloader : IFileDownloader
             }}
             catch (Exception ex)
             {{
-                logger?.LogDebug("更新日志通道 [{{Node}}] 超时或不可用: {{Message}}", nodeName, ex.Message);
+                logger?.LogDebug("镜像通道 [{{Node}}] 超时或不可用: {{Message}}", nodeName, ex.Message);
             }}
         }}
 
         return null;
     }}
+}}
+"""
+    target = REPO_ROOT / "src" / "Libraries" / "KaMusic.AvaloniaCore" / "Services" / "MirrorFailoverClient.cs"
+    return write_if_changed(target, content)
 
-    internal static IReadOnlyList<(string NodeName, string Url)> BuildCandidateUrls(string url)
-    {{
-        if (!url.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase) &&
-            !url.StartsWith("https://raw.githubusercontent.com/", StringComparison.OrdinalIgnoreCase))
-        {{
-            return [("直连", url)];
-        }}
 
-        var list = new List<(string, string)>(DefaultNodes.Length);
-        foreach (var node in DefaultNodes)
-        {{
-            list.Add((node.Name, string.IsNullOrEmpty(node.Prefix) ? url : node.Prefix + url));
-        }}
+def write_mirror_downloader() -> bool:
+    content = """using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Velopack.Sources;
 
-        return list;
-    }}
+namespace KugouAvaloniaPlayer.Services;
 
-    private static HttpRequestMessage CreateRequest(string url, IDictionary<string, string>? headers)
-    {{
-        var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.UserAgent.ParseAdd("WELL-MUSIC/1.0");
-        if (headers is not null)
-        {{
-            foreach (var kv in headers)
-            {{
-                request.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-            }}
-        }}
+/// <summary>
+/// 多节点高速下载器：支持连接与响应超时 6 秒自动无感切换，保留 Velopack 原生 SHA-256 校验。
+/// </summary>
+internal sealed class GitHubMirrorDownloader : IFileDownloader
+{
+    private static readonly SocketsHttpHandler SharedHandler = new()
+    {
+        ConnectTimeout = MirrorFailoverClient.NodeTimeout,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        AllowAutoRedirect = true,
+        MaxAutomaticRedirections = 10
+    };
 
-        return request;
-    }}
+    private static readonly HttpClient SharedClient = new(SharedHandler)
+    {
+        Timeout = Timeout.InfiniteTimeSpan
+    };
 
-    private static void EnsureNotHtmlError(HttpResponseMessage response, string url)
-    {{
-        var mediaType = response.Content.Headers.ContentType?.MediaType;
-        if (!string.IsNullOrWhiteSpace(mediaType) &&
-            mediaType.Contains("html", StringComparison.OrdinalIgnoreCase) &&
-            !url.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
-        {{
-            throw new InvalidOperationException($"节点返回无效 HTML 响应 ({{mediaType}})");
-        }}
-    }}
+    private readonly ILogger? _logger;
+
+    public GitHubMirrorDownloader(ILogger? logger = null)
+    {
+        _logger = logger;
+    }
+
+    public async Task DownloadFile(
+        string url,
+        string targetFile,
+        Action<int> progress,
+        IDictionary<string, string>? headers = null,
+        double timeout = 30,
+        CancellationToken cancelToken = default)
+    {
+        var targetDir = Path.GetDirectoryName(targetFile);
+        if (!string.IsNullOrWhiteSpace(targetDir))
+            Directory.CreateDirectory(targetDir);
+
+        var tempFile = targetFile + ".tmp";
+        var candidates = MirrorFailoverClient.BuildCandidateUrls(url);
+        Exception? lastException = null;
+
+        foreach (var (nodeName, candidateUrl) in candidates)
+        {
+            try
+            {
+                using var request = MirrorFailoverClient.CreateRequest(candidateUrl, headers);
+                using var headerCts = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
+                headerCts.CancelAfter(MirrorFailoverClient.NodeTimeout);
+
+                using var response = await SharedClient.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    headerCts.Token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                MirrorFailoverClient.EnsureNotHtmlError(response, candidateUrl);
+
+                var totalBytes = response.Content.Headers.ContentLength ?? -1L;
+                await using var netStream = await response.Content.ReadAsStreamAsync(headerCts.Token).ConfigureAwait(false);
+                await using (var fs = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                {
+                    var buffer = new byte[81920];
+                    long readTotal = 0;
+                    var lastPercent = -1;
+
+                    while (true)
+                    {
+                        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancelToken);
+                        readCts.CancelAfter(MirrorFailoverClient.NodeTimeout);
+                        var bytesRead = await netStream.ReadAsync(buffer.AsMemory(0, buffer.Length), readCts.Token).ConfigureAwait(false);
+                        if (bytesRead <= 0)
+                            break;
+
+                        await fs.WriteAsync(buffer.AsMemory(0, bytesRead), cancelToken).ConfigureAwait(false);
+                        readTotal += bytesRead;
+
+                        if (totalBytes > 0)
+                        {
+                            var percent = (int)Math.Clamp(readTotal * 100L / totalBytes, 0, 100);
+                            if (percent != lastPercent)
+                            {
+                                lastPercent = percent;
+                                progress?.Invoke(percent);
+                            }
+                        }
+                    }
+                }
+
+                if (File.Exists(targetFile))
+                    File.Delete(targetFile);
+                File.Move(tempFile, targetFile);
+                progress?.Invoke(100);
+                _logger?.LogInformation("下载通道命中 [{Node}]: {Url}", nodeName, candidateUrl);
+                return;
+            }
+            catch (OperationCanceledException) when (cancelToken.IsCancellationRequested)
+            {
+                SafeDelete(tempFile);
+                throw;
+            }
+            catch (Exception ex)
+            {
+                SafeDelete(tempFile);
+                lastException = ex;
+                _logger?.LogWarning("下载通道 [{Node}] 不可用或超时，自动切换下一节点: {Reason}", nodeName, ex.Message);
+            }
+        }
+
+        throw new HttpRequestException($"所有下载通道均不可用: {url}", lastException);
+    }
+
+    public async Task<byte[]> DownloadBytes(
+        string url,
+        IDictionary<string, string>? headers = null,
+        double timeout = 30)
+    {
+        var candidates = MirrorFailoverClient.BuildCandidateUrls(url);
+        Exception? lastException = null;
+
+        foreach (var (nodeName, candidateUrl) in candidates)
+        {
+            try
+            {
+                using var request = MirrorFailoverClient.CreateRequest(candidateUrl, headers);
+                using var cts = new CancellationTokenSource(MirrorFailoverClient.NodeTimeout);
+                using var response = await SharedClient.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    cts.Token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                MirrorFailoverClient.EnsureNotHtmlError(response, candidateUrl);
+
+                var data = await response.Content.ReadAsByteArrayAsync(cts.Token).ConfigureAwait(false);
+                _logger?.LogInformation("资源校验通过 [{Node}]: {Url}", nodeName, candidateUrl);
+                return data;
+            }
+            catch (Exception ex)
+            {
+                lastException = ex;
+                _logger?.LogWarning("通道 [{Node}] 请求失败，切换下一节点: {Reason}", nodeName, ex.Message);
+            }
+        }
+
+        throw new HttpRequestException($"所有下载通道均不可用: {url}", lastException);
+    }
+
+    public async Task<string> DownloadString(
+        string url,
+        IDictionary<string, string>? headers = null,
+        double timeout = 30)
+    {
+        var bytes = await DownloadBytes(url, headers, timeout).ConfigureAwait(false);
+        return Encoding.UTF8.GetString(bytes);
+    }
 
     private static void SafeDelete(string path)
-    {{
+    {
         try
-        {{
+        {
             if (File.Exists(path))
                 File.Delete(path);
-        }}
+        }
         catch
-        {{
+        {
             // 忽略临时文件清理异常
-        }}
-    }}
-}}
+        }
+    }
+}
 """
     target = REPO_ROOT / "src" / "Apps" / "KugouAvaloniaPlayer" / "Services" / "GitHubMirrorDownloader.cs"
     return write_if_changed(target, content)
@@ -469,145 +489,101 @@ def patch_update_and_release_services() -> list[str]:
     changed: list[str] = []
 
     app_update = REPO_ROOT / "src" / "Apps" / "KugouAvaloniaPlayer" / "Services" / "AppUpdateService.cs"
-    old_block = re.compile(
-        r'private const string GitHubRepositoryUrl = .*?;\s*'
-        r'private const string GiteeReleaseBaseUrl = .*?;\s*'
-        r'public async Task<UpdateCheckResult> CheckForUpdatesAsync\(bool showNoUpdateToast = false\)\s*\{\s*try\s*\{\s*'
-        r'var candidates = new\[\]\s*\{.*?\n\s*\};',
-        re.DOTALL,
-    )
-    new_block = (
-        f'private const string GitHubRepositoryUrl = "{REPO_URL}";\n'
-        f'    private const string AcceleratedReleaseBaseUrl = "{REPO_URL}/releases/latest/download/";\n\n'
-        f'    public async Task<UpdateCheckResult> CheckForUpdatesAsync(bool showNoUpdateToast = false)\n'
-        f'    {{\n'
-        f'        try\n'
-        f'        {{\n'
-        f'            var mirrorDownloader = new GitHubMirrorDownloader(logger);\n'
-        f'            var candidates = new[]\n'
-        f'            {{\n'
-        f'                new UpdateSourceCandidate(\n'
-        f'                    "国内高速加速",\n'
-        f'                    new UpdateManager(new SimpleWebSource(AcceleratedReleaseBaseUrl, mirrorDownloader)),\n'
-        f'                    Priority: 1),\n'
-        f'                new UpdateSourceCandidate(\n'
-        f'                    "GitHub 官方源",\n'
-        f'                    new UpdateManager(new GithubSource(GitHubRepositoryUrl, null, false, mirrorDownloader)),\n'
-        f'                    Priority: 0)\n'
-        f'            }};'
-    )
     if app_update.exists():
         txt = app_update.read_text(encoding="utf-8")
-        new_txt, n = old_block.subn(new_block, txt, count=1)
-        if n == 0:
-            # 幂等补充同步常量
-            new_txt = re.sub(
-                r'private const string GitHubRepositoryUrl = "[^"]+";',
-                f'private const string GitHubRepositoryUrl = "{REPO_URL}";',
-                txt,
-            )
-            new_txt = re.sub(
-                r'private const string AcceleratedReleaseBaseUrl = "[^"]+";',
-                f'private const string AcceleratedReleaseBaseUrl = "{REPO_URL}/releases/latest/download/";',
-                new_txt,
-            )
+        new_txt = re.sub(
+            r'private const string GitHubRepositoryUrl = "[^"]+";',
+            f'private const string GitHubRepositoryUrl = "{REPO_URL}";',
+            txt,
+        )
+        new_txt = re.sub(
+            r'private const string (?:GiteeReleaseBaseUrl|CloudflareR2ReleaseBaseUrl|AcceleratedReleaseBaseUrl) = "[^"]+";',
+            f'private const string AcceleratedReleaseBaseUrl = "{REPO_URL}/releases/latest/download/";',
+            new_txt,
+        )
+        new_candidates_block = (
+            '            var mirrorDownloader = new GitHubMirrorDownloader(logger);\n'
+            '            var candidates = new[]\n'
+            '            {\n'
+            '                new UpdateSourceCandidate(\n'
+            '                    "国内高速加速",\n'
+            '                    new UpdateManager(new SimpleWebSource(AcceleratedReleaseBaseUrl, mirrorDownloader)),\n'
+            '                    Priority: 1),\n'
+            '                new UpdateSourceCandidate(\n'
+            '                    "GitHub 官方源",\n'
+            '                    new UpdateManager(new GithubSource(GitHubRepositoryUrl, null, false, mirrorDownloader)),\n'
+            '                    Priority: 0)\n'
+            '            };'
+        )
+        new_txt = re.sub(
+            r'[ \t]*(?:var mirrorDownloader = new GitHubMirrorDownloader\(logger\);\s*)?var candidates = new\[\]\s*\{.*?\n[ \t]*\};',
+            new_candidates_block,
+            new_txt,
+            count=1,
+            flags=re.DOTALL,
+        )
         if new_txt != txt:
             app_update.write_text(new_txt, encoding="utf-8", newline="\n")
             changed.append(str(app_update.relative_to(REPO_ROOT)))
 
-    gh_rel = REPO_ROOT / "src" / "Apps" / "KugouAvaloniaPlayer" / "Services" / "GitHubReleaseService.cs"
+    gh_rel = REPO_ROOT / "src" / "Libraries" / "KaMusic.AvaloniaCore" / "Services" / "GitHubReleaseService.cs"
     if gh_rel.exists():
         txt = gh_rel.read_text(encoding="utf-8")
-        new_method = f"""    private const string ReleasesApi = "https://api.github.com/repos/{REPO_SLUG}/releases";
-    private const string ReleaseNotesFeedUrl = "{REPO_URL}/releases/latest/download/release-notes.json";
-
-    public async Task<IReadOnlyList<GitHubReleaseInfo>> GetRecentReleasesAsync(
-        int count,
-        CancellationToken cancellationToken = default)
-    {{
-        if (count <= 0)
-            return [];
-
-        try
-        {{
-            using var client = httpClientFactory.CreateClient(nameof(GitHubReleaseService));
-            var mirrorJson = await GitHubMirrorDownloader.FetchStringWithFailoverAsync(
-                client,
-                ReleaseNotesFeedUrl,
-                logger,
-                cancellationToken);
-            if (!string.IsNullOrWhiteSpace(mirrorJson))
-            {{
-                var parsed = ParseReleasesJson(mirrorJson, count);
-                if (parsed.Count > 0)
-                    return parsed;
-            }}
-
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"{{ReleasesApi}}?per_page={{count}}");
-            request.Headers.UserAgent.ParseAdd("WELL-MUSIC/1.0");
-            request.Headers.Accept.ParseAdd("application/vnd.github+json");
-
-            using var apiCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            apiCts.CancelAfter(TimeSpan.FromSeconds(6));
-            using var response = await client.SendAsync(
-                request,
-                HttpCompletionOption.ResponseHeadersRead,
-                apiCts.Token);
-            response.EnsureSuccessStatusCode();
-
-            var apiJson = await response.Content.ReadAsStringAsync(apiCts.Token);
-            return ParseReleasesJson(apiJson, count);
-        }}
-        catch (Exception ex)
-        {{
-            logger.LogWarning("加载版本更新日志失败: {{Error}}", DescribeException(ex));
-            return [];
-        }}
-    }}
-
-    private static List<GitHubReleaseInfo> ParseReleasesJson(string json, int count)
-    {{
-        using var doc = JsonDocument.Parse(json);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array)
-            return [];
-
-        var releases = new List<GitHubReleaseInfo>();
-        foreach (var item in doc.RootElement.EnumerateArray())
-        {{
-            var tagName = GetString(item, "tag_name");
-            if (string.IsNullOrWhiteSpace(tagName))
-                continue;
-
-            var name = GetString(item, "name");
-            var title = string.IsNullOrWhiteSpace(name) ? tagName : name;
-            var summary = FormatReleaseSummary(GetString(item, "body"));
-            var publishedAt = FormatPublishedAt(GetString(item, "published_at"));
-            var url = GetString(item, "html_url");
-
-            releases.Add(new GitHubReleaseInfo(title, publishedAt, summary, url));
-            if (releases.Count >= count)
-                break;
-        }}
-
-        return releases;
-    }}"""
-        pattern = re.compile(
-            r'    private const string ReleasesApi = .*?(?=\n\n    private static string DescribeException)',
-            re.DOTALL,
+        new_txt = re.sub(
+            r'private const string ReleasesApi = "[^"]+";',
+            f'private const string ReleasesApi = "https://api.github.com/repos/{REPO_SLUG}/releases";',
+            txt,
         )
-        new_txt, n = pattern.subn(new_method, txt, count=1)
-        if n == 0:
-            # 二次幂等运行：仅同步常量
-            new_txt = re.sub(
-                r'private const string ReleasesApi = "[^"]+";',
+        if "ReleaseNotesFeedUrl" not in new_txt:
+            new_txt = new_txt.replace(
                 f'private const string ReleasesApi = "https://api.github.com/repos/{REPO_SLUG}/releases";',
-                txt,
+                f'private const string ReleasesApi = "https://api.github.com/repos/{REPO_SLUG}/releases";\n'
+                f'    private const string ReleaseNotesFeedUrl = "{REPO_URL}/releases/latest/download/release-notes.json";',
+                1,
             )
+        else:
             new_txt = re.sub(
                 r'private const string ReleaseNotesFeedUrl = "[^"]+";',
                 f'private const string ReleaseNotesFeedUrl = "{REPO_URL}/releases/latest/download/release-notes.json";',
                 new_txt,
             )
+        new_txt = new_txt.replace('$"KA-Music/{appVersion}"', '$"WELL-MUSIC/{appVersion}"')
+        if "FetchStringWithFailoverAsync" not in new_txt:
+            old_fetch = (
+                '            var fetchCount = Math.Clamp(count * 3, count, 30);\n'
+                '            using var client = httpClientFactory.CreateClient(nameof(GitHubReleaseService));\n'
+                '            using var doc = await GetReleaseFeedAsync(client, "1.0", fetchCount, cancellationToken);\n'
+                '            if (doc.RootElement.ValueKind != JsonValueKind.Array)\n'
+                '                return [];\n'
+                '\n'
+                '            return ParseReleaseFeed(doc.RootElement, count);'
+            )
+            new_fetch = (
+                '            var fetchCount = Math.Clamp(count * 3, count, 30);\n'
+                '            using var client = httpClientFactory.CreateClient(nameof(GitHubReleaseService));\n'
+                '            var mirrorJson = await MirrorFailoverClient.FetchStringWithFailoverAsync(\n'
+                '                client,\n'
+                '                ReleaseNotesFeedUrl,\n'
+                '                logger,\n'
+                '                cancellationToken);\n'
+                '            if (!string.IsNullOrWhiteSpace(mirrorJson))\n'
+                '            {\n'
+                '                using var mirrorDoc = JsonDocument.Parse(mirrorJson);\n'
+                '                if (mirrorDoc.RootElement.ValueKind == JsonValueKind.Array)\n'
+                '                {\n'
+                '                    var mirrorReleases = ParseReleaseFeed(mirrorDoc.RootElement, count);\n'
+                '                    if (mirrorReleases.Count > 0)\n'
+                '                        return mirrorReleases;\n'
+                '                }\n'
+                '            }\n'
+                '\n'
+                '            using var doc = await GetReleaseFeedAsync(client, "1.0", fetchCount, cancellationToken);\n'
+                '            if (doc.RootElement.ValueKind != JsonValueKind.Array)\n'
+                '                return [];\n'
+                '\n'
+                '            return ParseReleaseFeed(doc.RootElement, count);'
+            )
+            new_txt = new_txt.replace(old_fetch, new_fetch, 1)
         if new_txt != txt:
             gh_rel.write_text(new_txt, encoding="utf-8", newline="\n")
             changed.append(str(gh_rel.relative_to(REPO_ROOT)))
@@ -655,13 +631,34 @@ def configure_desktop_app(target_version: str) -> list[str]:
     ):
         changed.append(str(csproj.relative_to(REPO_ROOT)))
 
-    # 3. 统一 avares:// 程序集资源路径
-    for ext in ("*.axaml", "*.cs"):
-        for f in app_dir.rglob(ext):
-            if any(part in {"bin", "obj"} for part in f.parts):
-                continue
-            if replace_in_file(f, [("avares://KugouAvaloniaPlayer/", f"avares://{PACKAGE_ID}/")]):
-                changed.append(str(f.relative_to(REPO_ROOT)))
+    # 3. 全量统一 avares:// 资源路径、图标文件名与展示名称
+    core_avalonia_dir = REPO_ROOT / "src" / "Libraries" / "KaMusic.AvaloniaCore"
+    for scan_root in (app_dir, core_avalonia_dir):
+        if not scan_root.exists():
+            continue
+        for ext in ("*.axaml", "*.cs"):
+            for f in scan_root.rglob(ext):
+                if any(part in {"bin", "obj"} for part in f.parts):
+                    continue
+                if replace_in_file(
+                    f,
+                    [
+                        ("avares://KugouAvaloniaPlayer/", f"avares://{PACKAGE_ID}/"),
+                        ("Assets/ka-logo.png", "Assets/wellmusic-logo.png"),
+                        ("Assets/ka-logo.webp", "Assets/wellmusic-logo.webp"),
+                        ("Assets/ka-music.ico", "Assets/wellmusic.ico"),
+                        ("ka-logo.png", "wellmusic-logo.png"),
+                        ("ka-logo.webp", "wellmusic-logo.webp"),
+                        ("ka-music.ico", "wellmusic.ico"),
+                        ('Title="KA Music"', f'Title="{APP_DISPLAY_NAME}"'),
+                        ('Name="KA Music"', f'Name="{APP_DISPLAY_NAME}"'),
+                        ('Text="KA Music"', f'Text="{APP_DISPLAY_NAME}"'),
+                        ("TargetNullValue='KA Music'", f"TargetNullValue='{APP_DISPLAY_NAME}'"),
+                        ("· KA Music", f"· {APP_DISPLAY_NAME}"),
+                        ('"KA Music"', f'"{APP_DISPLAY_NAME}"'),
+                    ],
+                ):
+                    changed.append(str(f.relative_to(REPO_ROOT)))
 
     # 4. 界面、托盘、关于页、弹窗与窗口清单
     ui_rules: list[tuple[Path, list[tuple[str, str]], list[tuple[str, str]]]] = [
@@ -782,7 +779,7 @@ def configure_desktop_app(target_version: str) -> list[str]:
         if replace_in_file(path, reps, regs):
             changed.append(str(path.relative_to(REPO_ROOT)))
 
-    # 5. AppData 数据与缓存目录标识统一为 wellmusic
+    # 5. AppData 数据与缓存目录及数据库名统一为 wellmusic
     appdata_files = [
         app_dir / "App.axaml.cs",
         app_dir / "ViewModels" / "SettingViewModel.cs",
@@ -797,10 +794,21 @@ def configure_desktop_app(target_version: str) -> list[str]:
         app_dir / "Services" / "Startup" / "GraphicsBackendSelection.cs",
         app_dir / "Services" / "SystemMediaSession" / "SystemMediaSessionService.Windows.cs",
         app_dir / "Services" / "SystemMediaSession" / "SystemMediaSessionService.Linux.cs",
+        REPO_ROOT / "src" / "Libraries" / "KaMusic.Core" / "Storage" / "CoreStorageContext.cs",
         REPO_ROOT / "src" / "Libraries" / "SimpleAudio" / "PersistentAudioAnalysisCache.cs",
+        REPO_ROOT / "src" / "Libraries" / "SimpleAudio" / "RemoteAudioCache.cs",
     ]
     for path in appdata_files:
-        if replace_in_file(path, [('"kugou"', f'"{PACKAGE_ID}"')]):
+        if replace_in_file(path, [('"kugou"', f'"{PACKAGE_ID}"'), ('"kugou-player.db"', f'"{PACKAGE_ID}.db"')]):
+            changed.append(str(path.relative_to(REPO_ROOT)))
+
+    storage_test_files = [
+        REPO_ROOT / "src" / "Tests" / "KaMusic.Tests" / "AppCoreStorageTests.cs",
+        REPO_ROOT / "src" / "Tests" / "KaMusic.Cli.Tests" / "TerminalPlaybackNonBlockingTests.cs",
+        REPO_ROOT / "src" / "Tests" / "KaMusic.Cli.Tests" / "TerminalListeningTrackMapperTests.cs",
+    ]
+    for path in storage_test_files:
+        if replace_in_file(path, [('"kugou-player.db"', f'"{PACKAGE_ID}.db"')]):
             changed.append(str(path.relative_to(REPO_ROOT)))
 
     return changed
@@ -1295,6 +1303,8 @@ def main() -> int:
 
     all_changes: list[str] = []
     all_changes.extend(sync_icons())
+    if write_mirror_failover_client():
+        all_changes.append("src/Libraries/KaMusic.AvaloniaCore/Services/MirrorFailoverClient.cs")
     if write_mirror_downloader():
         all_changes.append("src/Apps/KugouAvaloniaPlayer/Services/GitHubMirrorDownloader.cs")
     all_changes.extend(patch_update_and_release_services())

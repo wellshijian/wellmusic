@@ -39,7 +39,7 @@ public sealed class AppCoreStorageTests : IDisposable
         Assert.Equal(PlaybackBarMaterial.GlassCard, new UiPreferencesState().Current.BottomPlaybackBarMaterial);
         Assert.False(File.Exists(settingsPath));
         Assert.False(File.Exists(sessionPath));
-        Assert.True(File.Exists(Path.Combine(_root, "files", "kugou-player.db")));
+        Assert.True(File.Exists(Path.Combine(_root, "files", "wellmusic.db")));
         Assert.Equal("42", persistence.Load()?.UserId);
 
         SettingsManager.Settings.BottomPlaybackBarMaterial = PlaybackBarMaterial.LiquidGlass;

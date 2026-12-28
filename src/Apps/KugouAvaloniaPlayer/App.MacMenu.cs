@@ -17,7 +17,7 @@ partial class App
 
     private void InitializeMacApplicationMenu()
     {
-        var appName = string.IsNullOrWhiteSpace(Name) ? "KA Music" : Name;
+        var appName = string.IsNullOrWhiteSpace(Name) ? "WELL MUSIC" : Name;
 
         var aboutItem = new NativeMenuItem($"关于 {appName}");
         aboutItem.Click += (_, _) => OpenSettingsFromMacMenu("about");

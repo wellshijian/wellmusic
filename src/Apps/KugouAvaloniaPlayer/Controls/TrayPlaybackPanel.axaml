@@ -89,7 +89,7 @@
                 </Border>
 
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                    <TextBlock Text="{Binding Player.DisplayedPlayingSong?.DisplayTitle, TargetNullValue='KA Music'}"
+                    <TextBlock Text="{Binding Player.DisplayedPlayingSong?.DisplayTitle, TargetNullValue='WELL MUSIC'}"
                                FontSize="{StaticResource KaTextBodySm}"
                                FontWeight="SemiBold"
                                TextTrimming="CharacterEllipsis"

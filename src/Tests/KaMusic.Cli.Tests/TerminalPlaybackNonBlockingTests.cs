@@ -69,7 +69,7 @@ public sealed class TerminalPlaybackNonBlockingTests
     {
         var tempDir = Path.Combine(Path.GetTempPath(), $"kamusic-sqlite-lock-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
-        var dbPath = Path.Combine(tempDir, "kugou-player.db");
+        var dbPath = Path.Combine(tempDir, "wellmusic.db");
 
         try
         {

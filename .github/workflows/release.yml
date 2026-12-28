@@ -317,6 +317,7 @@ jobs:
 
   publish:
     needs: [prepare, build_windows, build_linux, build_macos]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build_windows.result == 'success' && needs.build_linux.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: 汇总所有平台构建产物

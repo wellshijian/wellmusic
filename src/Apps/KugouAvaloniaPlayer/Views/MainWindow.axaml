@@ -373,7 +373,7 @@
                                                FontWeight="SemiBold"
                                                TextTrimming="CharacterEllipsis"
                                                Foreground="{DynamicResource VelaForegroundBrush}" />
-                                    <TextBlock Text="KA Music"
+                                    <TextBlock Text="WELL MUSIC"
                                                FontSize="{StaticResource VelaTextXs}"
                                                Foreground="{DynamicResource VelaTextMutedBrush}" />
                                 </StackPanel>

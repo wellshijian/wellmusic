@@ -9,7 +9,7 @@ namespace KaMusic.Core.Storage;
 /// </summary>
 public sealed class CoreStorageContext
 {
-    public const string DefaultDatabaseFileName = "kugou-player.db";
+    public const string DefaultDatabaseFileName = "wellmusic.db";
 
     private readonly object _schemaGate = new();
     private readonly string _databaseFileName;
@@ -21,8 +21,8 @@ public sealed class CoreStorageContext
     ///     进程默认共享存储上下文（供桌面/移动端现有入口兼容使用；测试与 CLI 可直接构造独立实例）。
     /// </summary>
     public static CoreStorageContext Default { get; } = new(
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "kugou"),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "kugou"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "wellmusic"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "wellmusic"),
         configureAudioCache: false);
 
     public CoreStorageContext(

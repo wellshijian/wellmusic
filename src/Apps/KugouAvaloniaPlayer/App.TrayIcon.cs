@@ -97,7 +97,7 @@ partial class App
         }
         else
         {
-            var logoUri = new Uri("avares://wellmusic/Assets/ka-logo.png");
+            var logoUri = new Uri("avares://wellmusic/Assets/wellmusic-logo.png");
             using var logoStream = AssetLoader.Open(logoUri);
             _trayIconBitmap = new Bitmap(logoStream);
             _trayIcon.IconBitmap = _trayIconBitmap;
@@ -197,7 +197,7 @@ partial class App
             {
                 var status = isPlaying ? "正在播放" : "已暂停";
                 var artist = string.IsNullOrWhiteSpace(song.Singer) ? string.Empty : $" - {song.Singer}";
-                _trayIcon.ToolTipText = $"{status}: {song.DisplayTitle}{artist} · KA Music";
+                _trayIcon.ToolTipText = $"{status}: {song.DisplayTitle}{artist} · WELL MUSIC";
             }
             else
             {

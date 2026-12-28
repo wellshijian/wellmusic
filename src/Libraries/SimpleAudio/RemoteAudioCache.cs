@@ -16,7 +16,7 @@ public static class RemoteAudioCache
     private const int MaxKnownLiveStreamEntries = 128;
 
     internal static string CacheRoot { get; private set; } =
-        Path.Combine(ResolveCacheRoot(), "kugou", "simple-audio-cache");
+        Path.Combine(ResolveCacheRoot(), "wellmusic", "simple-audio-cache");
 
     internal static string CacheDirectory => Path.Combine(CacheRoot, "remote-streams");
 

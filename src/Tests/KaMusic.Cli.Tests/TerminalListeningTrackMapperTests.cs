@@ -150,7 +150,7 @@ public sealed class TerminalListeningTrackMapperTests
     [Fact]
     public async Task Recorder_WritesCliEventToSharedDatabase()
     {
-        var dbPath = Path.Combine(Path.GetTempPath(), $"kamusic-listening-{Guid.NewGuid():N}", "kugou-player.db");
+        var dbPath = Path.Combine(Path.GetTempPath(), $"kamusic-listening-{Guid.NewGuid():N}", "wellmusic.db");
         try
         {
             var recorder = new ListeningRecorder(
