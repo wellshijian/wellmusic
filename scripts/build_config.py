@@ -1175,6 +1175,900 @@ dotnet run --project src/Apps/KaMusic.Cli/KaMusic.Cli.csproj -- --self-test
     return changed
 
 
+def patch_audio_device_gate() -> list[str]:
+    changed: list[str] = []
+    simple_audio_dir = REPO_ROOT / "src" / "Libraries" / "SimpleAudio"
+
+    state_cs = simple_audio_dir / "SimpleAudioPlayer.State.cs"
+    if replace_in_file(
+        state_cs,
+        [
+            (
+                "    private sealed class PlayerRuntimeState\n    {\n        public readonly object EffectsGate = new();",
+                "    private sealed class PlayerRuntimeState\n    {\n        public readonly Lock StateGate = new();\n        public readonly object EffectsGate = new();",
+            ),
+        ],
+    ):
+        changed.append(str(state_cs.relative_to(REPO_ROOT)))
+
+    player_cs = simple_audio_dir / "SimpleAudioPlayer.cs"
+    if replace_in_file(
+        player_cs,
+        [
+            (
+                "    private static readonly Lock BassDeviceGate = new();",
+                """    private const int BassDeviceGateTimeoutMs = 5000;
+    private const int BassDeviceGatePollSliceMs = 200;
+
+    private sealed class BassDeviceGateBox
+    {
+        public Thread? Owner;
+        public int RecursionCount;
+    }
+
+    private static BassDeviceGateBox _bassDeviceGate = new();
+
+    private static bool TryEnterBassDeviceGate(int timeoutMs, out BassDeviceGateBox? enteredGate)
+    {
+        var deadline = timeoutMs == Timeout.Infinite
+            ? long.MaxValue
+            : Environment.TickCount64 + Math.Max(0, timeoutMs);
+
+        while (true)
+        {
+            var box = Volatile.Read(ref _bassDeviceGate);
+            var remainingMs = timeoutMs == Timeout.Infinite
+                ? BassDeviceGatePollSliceMs
+                : (int)Math.Max(0, deadline - Environment.TickCount64);
+            var sliceMs = Math.Min(BassDeviceGatePollSliceMs, remainingMs);
+
+            if (Monitor.TryEnter(box, sliceMs))
+            {
+                if (!ReferenceEquals(box, Volatile.Read(ref _bassDeviceGate)))
+                {
+                    Monitor.Exit(box);
+                    continue;
+                }
+
+                if (box.RecursionCount++ == 0)
+                {
+                    Volatile.Write(ref box.Owner, Thread.CurrentThread);
+                }
+
+                enteredGate = box;
+                return true;
+            }
+
+            var owner = Volatile.Read(ref box.Owner);
+            if (owner is { IsAlive: false })
+            {
+                Interlocked.CompareExchange(ref _bassDeviceGate, new BassDeviceGateBox(), box);
+                Console.WriteLine("[BASS Gate Warning] 检测到持有设备锁的线程已退出，自动恢复设备锁。");
+                continue;
+            }
+
+            if (Environment.TickCount64 >= deadline)
+            {
+                enteredGate = null;
+                return false;
+            }
+        }
+    }
+
+    private static void ExitBassDeviceGate(BassDeviceGateBox? enteredGate)
+    {
+        if (enteredGate == null)
+        {
+            return;
+        }
+
+        if (--enteredGate.RecursionCount <= 0)
+        {
+            enteredGate.RecursionCount = 0;
+            Volatile.Write(ref enteredGate.Owner, null);
+        }
+
+        Monitor.Exit(enteredGate);
+    }""",
+            ),
+            (
+                """    public static void Initialize(int preferredDeviceId = Bass.DefaultDevice)
+    {
+        lock (BassDeviceGate)
+        {""",
+                """    public static void Initialize(int preferredDeviceId = Bass.DefaultDevice)
+    {
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+            return;
+
+        try
+        {
+            InitializeLocked(preferredDeviceId);
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    private static void InitializeLocked(int preferredDeviceId)
+    {""",
+            ),
+            (
+                "            Bass.Configure(Configuration.NetReadTimeOut, NetworkReadTimeoutMilliseconds);\n        }",
+                "        Bass.Configure(Configuration.NetReadTimeOut, NetworkReadTimeoutMilliseconds);",
+            ),
+            (
+                """    public static IReadOnlyList<AudioOutputDevice> GetOutputDevices()
+    {
+        if (UsesSystemAudioRoute)
+            return [AudioOutputDevice.SystemDefault];
+
+        lock (BassDeviceGate)
+        {""",
+                """    public static IReadOnlyList<AudioOutputDevice> GetOutputDevices()
+    {
+        if (UsesSystemAudioRoute)
+            return [AudioOutputDevice.SystemDefault];
+
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+            return [AudioOutputDevice.SystemDefault];
+
+        try
+        {
+            return GetOutputDevicesLocked();
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    private static IReadOnlyList<AudioOutputDevice> GetOutputDevicesLocked()
+    {""",
+            ),
+            (
+                "            return devices;\n        }",
+                "        return devices;",
+            ),
+            (
+                """        if (UsesSystemAudioRoute)
+            return false;
+
+        lock (BassDeviceGate)
+        {""",
+                """        if (UsesSystemAudioRoute)
+            return false;
+
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+            return false;
+
+        try
+        {
+            return IsOutputDeviceAvailableLocked(deviceId);
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    private static bool IsOutputDeviceAvailableLocked(int deviceId)
+    {""",
+            ),
+            (
+                "                   !IsBassDefaultDeviceEntry(deviceId, info);\n        }",
+                "               !IsBassDefaultDeviceEntry(deviceId, info);",
+            ),
+            (
+                """    public static int GetCurrentOutputDeviceSpeakerCount()
+    {
+        lock (BassDeviceGate)
+        {""",
+                """    public static int GetCurrentOutputDeviceSpeakerCount()
+    {
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+            return 2;
+
+        try
+        {
+            return GetCurrentOutputDeviceSpeakerCountLocked();
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    private static int GetCurrentOutputDeviceSpeakerCountLocked()
+    {""",
+            ),
+            (
+                "            return 2;\n        }\n    }",
+                "        return 2;\n    }",
+            ),
+        ],
+    ):
+        changed.append(str(player_cs.relative_to(REPO_ROOT)))
+
+    asio_cs = simple_audio_dir / "SimpleAudioPlayer.Asio.cs"
+    if replace_in_file(
+        asio_cs,
+        [
+            (
+                """    public static string? ActiveAsioDeviceKey
+    {
+        get
+        {
+            if (!IsAsioSupported)
+                return null;
+
+            lock (BassDeviceGate)
+                return _selectedAsioOutput?.Device.Key;
+        }
+    }
+
+    public static IReadOnlyList<AsioOutputDevice> GetAsioOutputDevices(out string? error)
+    {
+        if (!IsAsioSupported)
+        {
+            error = "ASIO 输出需要 Windows x64 版播放器。";
+            return [];
+        }
+
+        lock (BassDeviceGate)
+            return AsioOutput.GetDevices(out error);
+    }""",
+                """    public static string? ActiveAsioDeviceKey
+    {
+        get
+        {
+            if (!IsAsioSupported || !TryEnterBassDeviceGate(1000, out var gate))
+                return null;
+
+            try
+            {
+                return _selectedAsioOutput?.Device.Key;
+            }
+            finally
+            {
+                ExitBassDeviceGate(gate);
+            }
+        }
+    }
+
+    public static IReadOnlyList<AsioOutputDevice> GetAsioOutputDevices(out string? error)
+    {
+        if (!IsAsioSupported)
+        {
+            error = "ASIO 输出需要 Windows x64 版播放器。";
+            return [];
+        }
+
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+        {
+            error = "音频设备初始化忙，请稍后重试。";
+            return [];
+        }
+
+        try
+        {
+            return AsioOutput.GetDevices(out error);
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }""",
+            ),
+            (
+                """    [SupportedOSPlatform("windows")]
+    private static bool SetAsioOutputDeviceWindows(string? deviceKey, out string? error)
+    {
+        lock (BassDeviceGate)
+        {""",
+                """    [SupportedOSPlatform("windows")]
+    private static bool SetAsioOutputDeviceWindows(string? deviceKey, out string? error)
+    {
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+        {
+            error = "音频设备操作超时，请稍后重试。";
+            return false;
+        }
+
+        try
+        {
+            return SetAsioOutputDeviceWindowsLocked(deviceKey, out error);
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool SetAsioOutputDeviceWindowsLocked(string? deviceKey, out string? error)
+    {""",
+            ),
+            (
+                """            // The old device keeps rendering until the existing decks release their sources.
+            _selectedAsioOutput = output;
+            if (previous != null)
+                ReleaseUnusedAsioOutput(previous);
+
+            return true;
+        }
+    }""",
+                """        // The old device keeps rendering until the existing decks release their sources.
+        _selectedAsioOutput = output;
+        if (previous != null)
+            ReleaseUnusedAsioOutput(previous);
+
+        return true;
+    }""",
+            ),
+            (
+                """    [SupportedOSPlatform("windows")]
+    private static bool OpenAsioControlPanelWindows(out string? error)
+    {
+        AsioOutput output;
+        lock (BassDeviceGate)
+        {
+            if (_selectedAsioOutput == null)
+            {
+                error = "请先启用 ASIO 输出。";
+                return false;
+            }
+
+            output = _selectedAsioOutput;
+            if (output.IsControlPanelOpen)
+            {
+                error = "ASIO 驱动控制面板已打开。";
+                return false;
+            }
+
+            output.IsControlPanelOpen = true;
+        }
+
+        try
+        {
+            return output.OpenControlPanel(out error);
+        }
+        finally
+        {
+            lock (BassDeviceGate)
+            {
+                output.IsControlPanelOpen = false;
+                ReleaseUnusedAsioOutput(output);
+            }
+        }
+    }""",
+                """    [SupportedOSPlatform("windows")]
+    private static bool OpenAsioControlPanelWindows(out string? error)
+    {
+        AsioOutput output;
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var enterGate))
+        {
+            error = "音频设备操作超时，请稍后重试。";
+            return false;
+        }
+
+        try
+        {
+            if (_selectedAsioOutput == null)
+            {
+                error = "请先启用 ASIO 输出。";
+                return false;
+            }
+
+            output = _selectedAsioOutput;
+            if (output.IsControlPanelOpen)
+            {
+                error = "ASIO 驱动控制面板已打开。";
+                return false;
+            }
+
+            output.IsControlPanelOpen = true;
+        }
+        finally
+        {
+            ExitBassDeviceGate(enterGate);
+        }
+
+        try
+        {
+            return output.OpenControlPanel(out error);
+        }
+        finally
+        {
+            if (TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var exitGate))
+            {
+                try
+                {
+                    output.IsControlPanelOpen = false;
+                    ReleaseUnusedAsioOutput(output);
+                }
+                finally
+                {
+                    ExitBassDeviceGate(exitGate);
+                }
+            }
+            else
+            {
+                output.IsControlPanelOpen = false;
+            }
+        }
+    }""",
+            ),
+        ],
+    ):
+        changed.append(str(asio_cs.relative_to(REPO_ROOT)))
+
+    transport_cs = simple_audio_dir / "SimpleAudioPlayer.Transport.cs"
+    if replace_in_file(
+        transport_cs,
+        [
+            (
+                """        var flags = BassFlags.Default | BassFlags.Float;
+        var sourceFlags = flags | BassFlags.Decode;
+        int deviceSpeakers;
+        int generation;
+        lock (BassDeviceGate)
+        {
+            var selectedAsio = IsAsioSupported ? _selectedAsioOutput : null;
+            if (selectedAsio != null)
+                sourceFlags |= BassFlags.AsyncFile;
+
+            if (!TryInitializeStreamDevice(selectedAsio))
+            {
+                LastErrorDetail = $"音频输出设备初始化失败，preferredDevice={_preferredOutputDeviceId}";
+                return false;
+            }
+
+            deviceSpeakers = GetCurrentOutputDeviceSpeakerCount();
+            generation = Interlocked.Increment(ref _state.LoadGeneration);
+            _state.PendingAbortableSource = pendingAbortable;
+        }
+
+        string? openError = null;
+        var createdStream = 0;
+        var abortedByNewerOperation = false;
+        try
+        {
+            using var opened = openSourceStream(sourceFlags, deviceSpeakers);
+            openError = opened.Error;
+
+            lock (BassDeviceGate)
+            {
+                if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
+                {
+                    _state.PendingAbortableSource = null;
+                }
+
+                if (Volatile.Read(ref _state.LoadGeneration) != generation)
+                {
+                    abortedByNewerOperation = true;
+                }
+                else if (opened.IsSuccess)
+                {
+                    var asioOutput = OperatingSystem.IsWindows() && IsAsioSupported ? _selectedAsioOutput : null;
+                    var tempoFlags = flags | BassFlags.FxFreeSource;
+                    if (asioOutput != null)
+                        tempoFlags |= BassFlags.Decode;
+
+                    var tempoStream = TryInitializeStreamDevice(asioOutput)
+                        ? BassFx.TempoCreate(opened.Handle, tempoFlags)
+                        : 0;
+                    if (tempoStream == 0)
+                    {
+                        openError = $"BASS_FX TempoCreate 失败(ch={opened.OutputChannels}): {Bass.LastError}";
+                    }
+                    else
+                    {
+                        var (sourceStream, owner) = opened.Detach();
+                        var playback = new StreamPlayback(tempoStream, generation, remoteStatus, asioOutput);
+                        Stream = tempoStream;
+                        _state.Playback = playback;
+                        SourceStream = sourceStream;
+                        StreamSourceOwner = owner;
+
+                        var asioAttachFailed = false;
+                        if (asioOutput != null && OperatingSystem.IsWindows())
+                        {
+                            SyncProcedure endSync = EndSync;
+                            EndSyncProc = endSync;
+                            if (!asioOutput.AddSource(tempoStream, endSync, generation))
+                            {
+                                openError = $"ASIO 混音流添加音轨失败: {Bass.LastError}";
+                                Stream = 0;
+                                _state.Playback = null;
+                                SourceStream = 0;
+                                StreamSourceOwner = null;
+                                EndSyncProc = null;
+                                Bass.StreamFree(tempoStream);
+                                owner?.Dispose();
+                                asioAttachFailed = true;
+                            }
+                        }
+
+                        if (!asioAttachFailed)
+                        {
+                            _state.SourceChannelLayout = opened.SourceLayout;
+                            _state.OutputChannelLayout = opened.TargetLayout;
+                            _state.SourceChannelCount = opened.SourceChannels;
+                            _state.OutputChannelCount = opened.OutputChannels;
+                            _state.SourceChannelLayoutName = opened.SourceLayoutName;
+                            _state.OutputChannelLayoutName = opened.OutputLayoutName;
+                            _state.ReloadableSourcePath = reloadableSourcePath;
+                            createdStream = tempoStream;
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (pendingAbortable != null)
+            {
+                lock (BassDeviceGate)
+                {
+                    if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
+                    {
+                        _state.PendingAbortableSource = null;
+                    }
+                }
+            }
+        }""",
+                """        var flags = BassFlags.Default | BassFlags.Float;
+        var sourceFlags = flags | BassFlags.Decode;
+        int deviceSpeakers;
+        int generation;
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var preGate))
+        {
+            LastErrorDetail = $"音频输出设备锁等待超时，preferredDevice={_preferredOutputDeviceId}";
+            return false;
+        }
+
+        try
+        {
+            var selectedAsio = IsAsioSupported ? _selectedAsioOutput : null;
+            if (selectedAsio != null)
+                sourceFlags |= BassFlags.AsyncFile;
+
+            if (!TryInitializeStreamDevice(selectedAsio))
+            {
+                LastErrorDetail = $"音频输出设备初始化失败，preferredDevice={_preferredOutputDeviceId}";
+                return false;
+            }
+
+            deviceSpeakers = GetCurrentOutputDeviceSpeakerCount();
+            lock (_state.StateGate)
+            {
+                generation = Interlocked.Increment(ref _state.LoadGeneration);
+                _state.PendingAbortableSource = pendingAbortable;
+            }
+        }
+        finally
+        {
+            ExitBassDeviceGate(preGate);
+        }
+
+        string? openError = null;
+        var createdStream = 0;
+        var abortedByNewerOperation = false;
+        try
+        {
+            using var opened = openSourceStream(sourceFlags, deviceSpeakers);
+            openError = opened.Error;
+
+            bool staleBeforeCommit;
+            lock (_state.StateGate)
+            {
+                if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
+                {
+                    _state.PendingAbortableSource = null;
+                }
+
+                staleBeforeCommit = Volatile.Read(ref _state.LoadGeneration) != generation;
+            }
+
+            if (staleBeforeCommit)
+            {
+                abortedByNewerOperation = true;
+            }
+            else if (opened.IsSuccess)
+            {
+                if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var commitGate))
+                {
+                    openError = "音频输出设备锁等待超时";
+                }
+                else
+                {
+                    var cleanupOrphanStream = 0;
+                    IDisposable? cleanupOrphanOwner = null;
+                    try
+                    {
+                        var asioOutput = OperatingSystem.IsWindows() && IsAsioSupported ? _selectedAsioOutput : null;
+                        var tempoFlags = flags | BassFlags.FxFreeSource;
+                        if (asioOutput != null)
+                            tempoFlags |= BassFlags.Decode;
+
+                        var tempoStream = TryInitializeStreamDevice(asioOutput)
+                            ? BassFx.TempoCreate(opened.Handle, tempoFlags)
+                            : 0;
+                        if (tempoStream == 0)
+                        {
+                            openError = $"BASS_FX TempoCreate 失败(ch={opened.OutputChannels}): {Bass.LastError}";
+                        }
+                        else
+                        {
+                            lock (_state.StateGate)
+                            {
+                                if (Volatile.Read(ref _state.LoadGeneration) != generation)
+                                {
+                                    abortedByNewerOperation = true;
+                                    cleanupOrphanStream = tempoStream;
+                                    (_, cleanupOrphanOwner) = opened.Detach();
+                                }
+                                else
+                                {
+                                    var (sourceStream, owner) = opened.Detach();
+                                    var playback = new StreamPlayback(tempoStream, generation, remoteStatus, asioOutput);
+                                    Stream = tempoStream;
+                                    _state.Playback = playback;
+                                    SourceStream = sourceStream;
+                                    StreamSourceOwner = owner;
+
+                                    var asioAttachFailed = false;
+                                    if (asioOutput != null && OperatingSystem.IsWindows())
+                                    {
+                                        SyncProcedure endSync = EndSync;
+                                        EndSyncProc = endSync;
+                                        if (!asioOutput.AddSource(tempoStream, endSync, generation))
+                                        {
+                                            openError = $"ASIO 混音流添加音轨失败: {Bass.LastError}";
+                                            Stream = 0;
+                                            _state.Playback = null;
+                                            SourceStream = 0;
+                                            StreamSourceOwner = null;
+                                            EndSyncProc = null;
+                                            cleanupOrphanStream = tempoStream;
+                                            cleanupOrphanOwner = owner;
+                                            asioAttachFailed = true;
+                                        }
+                                    }
+
+                                    if (!asioAttachFailed)
+                                    {
+                                        _state.SourceChannelLayout = opened.SourceLayout;
+                                        _state.OutputChannelLayout = opened.TargetLayout;
+                                        _state.SourceChannelCount = opened.SourceChannels;
+                                        _state.OutputChannelCount = opened.OutputChannels;
+                                        _state.SourceChannelLayoutName = opened.SourceLayoutName;
+                                        _state.OutputChannelLayoutName = opened.OutputLayoutName;
+                                        _state.ReloadableSourcePath = reloadableSourcePath;
+                                        createdStream = tempoStream;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        ExitBassDeviceGate(commitGate);
+                    }
+
+                    if (cleanupOrphanStream != 0)
+                    {
+                        Bass.StreamFree(cleanupOrphanStream);
+                    }
+
+                    cleanupOrphanOwner?.Dispose();
+                }
+            }
+        }
+        finally
+        {
+            if (pendingAbortable != null)
+            {
+                lock (_state.StateGate)
+                {
+                    if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
+                    {
+                        _state.PendingAbortableSource = null;
+                    }
+                }
+            }
+        }""",
+            ),
+            (
+                """        lock (BassDeviceGate)
+        {
+            if (Volatile.Read(ref _state.LoadGeneration) != generation || Stream != createdStream)
+            {
+                return false;
+            }""",
+                """        lock (_state.StateGate)
+        {
+            if (Volatile.Read(ref _state.LoadGeneration) != generation || Stream != createdStream)
+            {
+                return false;
+            }""",
+            ),
+            (
+                """    private bool TryRecoverPlayback(StreamPlayback? playback, bool resumePlayback, bool automatic = false)
+    {
+        lock (BassDeviceGate)
+        {""",
+                """    private bool TryRecoverPlayback(StreamPlayback? playback, bool resumePlayback, bool automatic = false)
+    {
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+            return false;
+
+        try
+        {
+            return TryRecoverPlaybackLocked(playback, resumePlayback, automatic);
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    private bool TryRecoverPlaybackLocked(StreamPlayback? playback, bool resumePlayback, bool automatic)
+    {""",
+            ),
+            (
+                "            UpdateActualVolume();\n\n            return !resumePlayback || Resume();\n        }",
+                "        UpdateActualVolume();\n\n        return !resumePlayback || Resume();",
+            ),
+            (
+                """        IDisposable? streamSourceOwner;
+        IAbortableStreamSource? pendingAbortable;
+        lock (BassDeviceGate)
+        {""",
+                """        IDisposable? streamSourceOwner;
+        IAbortableStreamSource? pendingAbortable;
+        lock (_state.StateGate)
+        {""",
+            ),
+            (
+                """            if (asioOutput != null && OperatingSystem.IsWindows())
+            {
+                _activeStopStage = "ReleaseAsio";
+                lock (BassDeviceGate)
+                {
+                    asioOutput.ReleaseSource();
+                    ReleaseUnusedAsioOutput(asioOutput);
+                }
+            }""",
+                """            if (asioOutput != null && OperatingSystem.IsWindows() &&
+                TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var asioGate))
+            {
+                _activeStopStage = "ReleaseAsio";
+                try
+                {
+                    asioOutput.ReleaseSource();
+                    ReleaseUnusedAsioOutput(asioOutput);
+                }
+                finally
+                {
+                    ExitBassDeviceGate(asioGate);
+                }
+            }""",
+            ),
+            (
+                """    public static void Free()
+    {
+        lock (BassDeviceGate)
+        {
+            if (UsesSystemAudioRoute)
+            {
+                Bass.Free();
+                return;
+            }
+
+            ReleaseAllAsioOutputsLocked();
+
+            for (var deviceId = 0; Bass.GetDeviceInfo(deviceId, out var info); deviceId++)
+            {
+                if (!info.IsInitialized)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    Bass.CurrentDevice = deviceId;
+                    Bass.Free();
+                }
+                catch
+                {
+                    // Best-effort shutdown; process exit will release any remaining native handles.
+                }
+            }
+        }
+    }""",
+                """    public static void Free()
+    {
+        if (!TryEnterBassDeviceGate(2000, out var gate))
+            return;
+
+        try
+        {
+            if (UsesSystemAudioRoute)
+            {
+                Bass.Free();
+                return;
+            }
+
+            ReleaseAllAsioOutputsLocked();
+
+            for (var deviceId = 0; Bass.GetDeviceInfo(deviceId, out var info); deviceId++)
+            {
+                if (!info.IsInitialized)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    Bass.CurrentDevice = deviceId;
+                    Bass.Free();
+                }
+                catch
+                {
+                    // Best-effort shutdown; process exit will release any remaining native handles.
+                }
+            }
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }""",
+            ),
+            (
+                """        var switched = false;
+        lock (BassDeviceGate)
+        {""",
+                """        var switched = false;
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+        {
+            LastErrorDetail = $"音频输出设备切换超时，device={deviceId}";
+            return false;
+        }
+
+        try
+        {""",
+            ),
+            (
+                """                LastErrorDetail =
+                    $"BASS ChannelSetDevice 失败: device={deviceId}, actualDevice={actualDeviceId}, error={Bass.LastError}";
+                return false;
+            }
+        }
+
+        if (switched)""",
+                """                LastErrorDetail =
+                    $"BASS ChannelSetDevice 失败: device={deviceId}, actualDevice={actualDeviceId}, error={Bass.LastError}";
+                return false;
+            }
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+
+        if (switched)""",
+            ),
+        ],
+    ):
+        changed.append(str(transport_cs.relative_to(REPO_ROOT)))
+
+    return changed
+
+
 def configure_docs_and_metadata(target_version: str) -> list[str]:
     changed: list[str] = []
 
@@ -1281,6 +2175,7 @@ dotnet build {PACKAGE_ID}.slnx -c Release
 - 新增应用内多节点国内高速镜像更新模块（6 秒自动故障转移 + 官方 SHA-256 校验）
 - 优化设置关于页发行说明实时拉取通道
 - 统一桌面端、任务栏歌词进程与 CLI 终端播放器标识配置
+- 优化音频设备锁与停播并发控制，提升长时间后台运行与托盘唤醒稳定性
 
 ## 免责声明
 
@@ -1308,6 +2203,7 @@ def main() -> int:
     if write_mirror_downloader():
         all_changes.append("src/Apps/KugouAvaloniaPlayer/Services/GitHubMirrorDownloader.cs")
     all_changes.extend(patch_update_and_release_services())
+    all_changes.extend(patch_audio_device_gate())
     all_changes.extend(configure_desktop_app(target_ver))
     all_changes.extend(configure_native_and_installer())
     all_changes.extend(configure_cli(target_ver))

@@ -15,11 +15,17 @@ public partial class SimpleAudioPlayer
     {
         get
         {
-            if (!IsAsioSupported)
+            if (!IsAsioSupported || !TryEnterBassDeviceGate(1000, out var gate))
                 return null;
 
-            lock (BassDeviceGate)
+            try
+            {
                 return _selectedAsioOutput?.Device.Key;
+            }
+            finally
+            {
+                ExitBassDeviceGate(gate);
+            }
         }
     }
 
@@ -31,8 +37,20 @@ public partial class SimpleAudioPlayer
             return [];
         }
 
-        lock (BassDeviceGate)
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+        {
+            error = "音频设备初始化忙，请稍后重试。";
+            return [];
+        }
+
+        try
+        {
             return AsioOutput.GetDevices(out error);
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
     }
 
     public static bool SetAsioOutputDevice(string? deviceKey, out string? error)
@@ -55,8 +73,25 @@ public partial class SimpleAudioPlayer
     [SupportedOSPlatform("windows")]
     private static bool SetAsioOutputDeviceWindows(string? deviceKey, out string? error)
     {
-        lock (BassDeviceGate)
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
         {
+            error = "音频设备操作超时，请稍后重试。";
+            return false;
+        }
+
+        try
+        {
+            return SetAsioOutputDeviceWindowsLocked(deviceKey, out error);
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool SetAsioOutputDeviceWindowsLocked(string? deviceKey, out string? error)
+    {
             error = null;
             var previous = _selectedAsioOutput;
             if (previous?.Device.Key == deviceKey)
@@ -95,13 +130,12 @@ public partial class SimpleAudioPlayer
                 AsioOutputs.Add(deviceKey, output);
             }
 
-            // The old device keeps rendering until the existing decks release their sources.
-            _selectedAsioOutput = output;
-            if (previous != null)
-                ReleaseUnusedAsioOutput(previous);
+        // The old device keeps rendering until the existing decks release their sources.
+        _selectedAsioOutput = output;
+        if (previous != null)
+            ReleaseUnusedAsioOutput(previous);
 
-            return true;
-        }
+        return true;
     }
 
     public static bool OpenAsioControlPanel(out string? error)
@@ -119,7 +153,13 @@ public partial class SimpleAudioPlayer
     private static bool OpenAsioControlPanelWindows(out string? error)
     {
         AsioOutput output;
-        lock (BassDeviceGate)
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var enterGate))
+        {
+            error = "音频设备操作超时，请稍后重试。";
+            return false;
+        }
+
+        try
         {
             if (_selectedAsioOutput == null)
             {
@@ -136,6 +176,10 @@ public partial class SimpleAudioPlayer
 
             output.IsControlPanelOpen = true;
         }
+        finally
+        {
+            ExitBassDeviceGate(enterGate);
+        }
 
         try
         {
@@ -143,10 +187,21 @@ public partial class SimpleAudioPlayer
         }
         finally
         {
-            lock (BassDeviceGate)
+            if (TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var exitGate))
+            {
+                try
+                {
+                    output.IsControlPanelOpen = false;
+                    ReleaseUnusedAsioOutput(output);
+                }
+                finally
+                {
+                    ExitBassDeviceGate(exitGate);
+                }
+            }
+            else
             {
                 output.IsControlPanelOpen = false;
-                ReleaseUnusedAsioOutput(output);
             }
         }
     }

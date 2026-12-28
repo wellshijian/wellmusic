@@ -25,6 +25,7 @@ public partial class SimpleAudioPlayer
 
     private sealed class PlayerRuntimeState
     {
+        public readonly Lock StateGate = new();
         public readonly object EffectsGate = new();
         public float ChorusMix { get; set; }
         public int ChorusHandle { get; set; }

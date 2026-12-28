@@ -19,7 +19,79 @@ public partial class SimpleAudioPlayer
     internal const float LiveHouseStereoWidth = 0.22f;
     private const float LiveHouseSaturation = 0.12f;
     private static readonly float[] EQFreqs = [32f, 63f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f];
-    private static readonly Lock BassDeviceGate = new();
+    private const int BassDeviceGateTimeoutMs = 5000;
+    private const int BassDeviceGatePollSliceMs = 200;
+
+    private sealed class BassDeviceGateBox
+    {
+        public Thread? Owner;
+        public int RecursionCount;
+    }
+
+    private static BassDeviceGateBox _bassDeviceGate = new();
+
+    private static bool TryEnterBassDeviceGate(int timeoutMs, out BassDeviceGateBox? enteredGate)
+    {
+        var deadline = timeoutMs == Timeout.Infinite
+            ? long.MaxValue
+            : Environment.TickCount64 + Math.Max(0, timeoutMs);
+
+        while (true)
+        {
+            var box = Volatile.Read(ref _bassDeviceGate);
+            var remainingMs = timeoutMs == Timeout.Infinite
+                ? BassDeviceGatePollSliceMs
+                : (int)Math.Max(0, deadline - Environment.TickCount64);
+            var sliceMs = Math.Min(BassDeviceGatePollSliceMs, remainingMs);
+
+            if (Monitor.TryEnter(box, sliceMs))
+            {
+                if (!ReferenceEquals(box, Volatile.Read(ref _bassDeviceGate)))
+                {
+                    Monitor.Exit(box);
+                    continue;
+                }
+
+                if (box.RecursionCount++ == 0)
+                {
+                    Volatile.Write(ref box.Owner, Thread.CurrentThread);
+                }
+
+                enteredGate = box;
+                return true;
+            }
+
+            var owner = Volatile.Read(ref box.Owner);
+            if (owner is { IsAlive: false })
+            {
+                Interlocked.CompareExchange(ref _bassDeviceGate, new BassDeviceGateBox(), box);
+                Console.WriteLine("[BASS Gate Warning] 检测到持有设备锁的线程已退出，自动恢复设备锁。");
+                continue;
+            }
+
+            if (Environment.TickCount64 >= deadline)
+            {
+                enteredGate = null;
+                return false;
+            }
+        }
+    }
+
+    private static void ExitBassDeviceGate(BassDeviceGateBox? enteredGate)
+    {
+        if (enteredGate == null)
+        {
+            return;
+        }
+
+        if (--enteredGate.RecursionCount <= 0)
+        {
+            enteredGate.RecursionCount = 0;
+            Volatile.Write(ref enteredGate.Owner, null);
+        }
+
+        Monitor.Exit(enteredGate);
+    }
     private static bool UsesSystemAudioRoute => OperatingSystem.IsAndroid() || OperatingSystem.IsIOS();
     private static bool _bassDeviceConfigurationApplied;
     private static int _actualSystemDefaultDeviceId = Bass.DefaultDevice;
@@ -227,8 +299,21 @@ public partial class SimpleAudioPlayer
 
     public static void Initialize(int preferredDeviceId = Bass.DefaultDevice)
     {
-        lock (BassDeviceGate)
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+            return;
+
+        try
         {
+            InitializeLocked(preferredDeviceId);
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    private static void InitializeLocked(int preferredDeviceId)
+    {
             if (OperatingSystem.IsIOS())
             {
                 // BASS_IOS_SESSION_DISABLE: the host manages AVAudioSession and interruptions.
@@ -279,8 +364,7 @@ public partial class SimpleAudioPlayer
 
             Bass.Configure(Configuration.NetBufferLength, NetworkBufferLengthMilliseconds);
             Bass.Configure(Configuration.NetPreBuffer, NetworkPreBufferPercentage);
-            Bass.Configure(Configuration.NetReadTimeOut, NetworkReadTimeoutMilliseconds);
-        }
+        Bass.Configure(Configuration.NetReadTimeOut, NetworkReadTimeoutMilliseconds);
     }
 
     public static IReadOnlyList<AudioOutputDevice> GetOutputDevices()
@@ -288,8 +372,21 @@ public partial class SimpleAudioPlayer
         if (UsesSystemAudioRoute)
             return [AudioOutputDevice.SystemDefault];
 
-        lock (BassDeviceGate)
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+            return [AudioOutputDevice.SystemDefault];
+
+        try
         {
+            return GetOutputDevicesLocked();
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    private static IReadOnlyList<AudioOutputDevice> GetOutputDevicesLocked()
+    {
             ConfigureBassDeviceEnumeration();
 
             var devices = new List<AudioOutputDevice> { AudioOutputDevice.SystemDefault };
@@ -307,8 +404,7 @@ public partial class SimpleAudioPlayer
                     false));
             }
 
-            return devices;
-        }
+        return devices;
     }
 
     public static bool IsOutputDeviceAvailable(int deviceId)
@@ -321,14 +417,26 @@ public partial class SimpleAudioPlayer
         if (UsesSystemAudioRoute)
             return false;
 
-        lock (BassDeviceGate)
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+            return false;
+
+        try
         {
+            return IsOutputDeviceAvailableLocked(deviceId);
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    private static bool IsOutputDeviceAvailableLocked(int deviceId)
+    {
             ConfigureBassDeviceEnumeration();
             return Bass.GetDeviceInfo(deviceId, out var info) &&
                    info.IsEnabled &&
                    !info.IsLoopback &&
-                   !IsBassDefaultDeviceEntry(deviceId, info);
-        }
+               !IsBassDefaultDeviceEntry(deviceId, info);
     }
 
     public bool IsPlaying => GetPlaybackState() == PlaybackState.Playing;
@@ -353,8 +461,21 @@ public partial class SimpleAudioPlayer
 
     public static int GetCurrentOutputDeviceSpeakerCount()
     {
-        lock (BassDeviceGate)
+        if (!TryEnterBassDeviceGate(BassDeviceGateTimeoutMs, out var gate))
+            return 2;
+
+        try
         {
+            return GetCurrentOutputDeviceSpeakerCountLocked();
+        }
+        finally
+        {
+            ExitBassDeviceGate(gate);
+        }
+    }
+
+    private static int GetCurrentOutputDeviceSpeakerCountLocked()
+    {
             if (IsAsioSupported && _selectedAsioOutput != null)
             {
                 return AsioOutput.OutputChannels;
@@ -365,8 +486,7 @@ public partial class SimpleAudioPlayer
                 return info.SpeakerCount;
             }
 
-            return 2;
-        }
+        return 2;
     }
 
     internal static bool TryInitializeOutputDevice(int requestedDeviceId, out int actualDeviceId)
