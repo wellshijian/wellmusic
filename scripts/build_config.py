@@ -197,18 +197,18 @@ namespace KugouAvaloniaPlayer.Services;
 /// <summary>
 /// 多节点高速网络故障转移工具：支持连接与响应超时 6 秒自动无感切换。
 /// </summary>
-internal static class MirrorFailoverClient
+public static class MirrorFailoverClient
 {{
-    internal sealed record MirrorNode(string Name, string Prefix);
+    public sealed record MirrorNode(string Name, string Prefix);
 
-    internal static readonly TimeSpan NodeTimeout = TimeSpan.FromSeconds(6);
+    public static readonly TimeSpan NodeTimeout = TimeSpan.FromSeconds(6);
 
-    internal static readonly MirrorNode[] DefaultNodes =
+    public static readonly MirrorNode[] DefaultNodes =
     [
 {nodes_cs}
     ];
 
-    internal static IReadOnlyList<(string NodeName, string Url)> BuildCandidateUrls(string url)
+    public static IReadOnlyList<(string NodeName, string Url)> BuildCandidateUrls(string url)
     {{
         if (!url.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase) &&
             !url.StartsWith("https://raw.githubusercontent.com/", StringComparison.OrdinalIgnoreCase))
@@ -225,7 +225,7 @@ internal static class MirrorFailoverClient
         return list;
     }}
 
-    internal static HttpRequestMessage CreateRequest(string url, IDictionary<string, string>? headers = null)
+    public static HttpRequestMessage CreateRequest(string url, IDictionary<string, string>? headers = null)
     {{
         var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.UserAgent.ParseAdd("WELL-MUSIC/1.0");
@@ -240,7 +240,7 @@ internal static class MirrorFailoverClient
         return request;
     }}
 
-    internal static void EnsureNotHtmlError(HttpResponseMessage response, string url)
+    public static void EnsureNotHtmlError(HttpResponseMessage response, string url)
     {{
         var mediaType = response.Content.Headers.ContentType?.MediaType;
         if (!string.IsNullOrWhiteSpace(mediaType) &&
@@ -251,7 +251,7 @@ internal static class MirrorFailoverClient
         }}
     }}
 
-    internal static async Task<string?> FetchStringWithFailoverAsync(
+    public static async Task<string?> FetchStringWithFailoverAsync(
         HttpClient client,
         string url,
         ILogger? logger = null,
