@@ -115,6 +115,22 @@ public partial class SimpleAudioPlayer : IDisposable
         TryReloadCurrentSourceForChannelAdaptation();
     }
 
+    private void ClearPendingAbortableSource(IAbortableStreamSource? pendingAbortable)
+    {
+        if (pendingAbortable == null)
+        {
+            return;
+        }
+
+        lock (_state.StateGate)
+        {
+            if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
+            {
+                _state.PendingAbortableSource = null;
+            }
+        }
+    }
+
     // 打开并挂载音频流：设备初始化与句柄提交在短锁内完成，耗时探测/网络 I/O 在锁外执行，避免阻塞其他播放器实例与主线程 Stop。
     private bool LoadCore(
         string sourceDescription,
@@ -276,16 +292,7 @@ public partial class SimpleAudioPlayer : IDisposable
         }
         finally
         {
-            if (pendingAbortable != null)
-            {
-                lock (_state.StateGate)
-                {
-                    if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
-                    {
-                        _state.PendingAbortableSource = null;
-                    }
-                }
-            }
+            ClearPendingAbortableSource(pendingAbortable);
         }
 
         if (abortedByNewerOperation)

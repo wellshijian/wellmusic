@@ -45,8 +45,8 @@ public static class SettingsManager
     private const string StoreKey = "app";
     private static readonly TimeSpan DefaultDebounceDelay = TimeSpan.FromMilliseconds(250);
 
-    private static readonly Lock SaveGate = new();
-    private static readonly Lock ScheduleGate = new();
+    private static readonly object SaveGate = new();
+    private static readonly object ScheduleGate = new();
     private static CancellationTokenSource? _pendingSaveCts;
     private static bool _hasPendingSave;
     private static long _saveVersion;

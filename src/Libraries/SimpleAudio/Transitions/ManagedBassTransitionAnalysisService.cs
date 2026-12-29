@@ -388,7 +388,7 @@ public sealed class ManagedBassTransitionAnalysisService : ITransitionAnalysisSe
         Justification = "Ref-counted in-flight coordinator disposes _cts under _gate once RunAsync completes and cancellation finishes.")]
     private sealed class InflightAnalysis
     {
-        private readonly Lock _gate = new();
+        private readonly object _gate = new();
         private CancellationTokenSource? _cts;
         private Task<TrackAnalysisSnapshot>? _task;
         private int _waiters;

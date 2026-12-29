@@ -14,7 +14,7 @@
         <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
         <ApplicationIcon>Assets\wellmusic.ico</ApplicationIcon>
 
-        <Version Condition="'$(BUILD_VERSION)' == ''">5.2.12</Version>
+        <Version Condition="'$(BUILD_VERSION)' == ''">5.2.13</Version>
         <Version Condition="'$(BUILD_VERSION)' != ''">$(BUILD_VERSION)</Version>
 
         <PublishTrimmed>true</PublishTrimmed>

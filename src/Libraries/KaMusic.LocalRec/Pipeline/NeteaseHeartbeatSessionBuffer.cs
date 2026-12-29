@@ -31,7 +31,7 @@ public sealed class NeteaseHeartbeatSessionBuffer(
 
     // _stateLock 仅用于微秒级内存状态访问，严禁跨 HTTP/SQLite await 持有；
     // _fetchGate 仅串行化并发 NextMatchedBatchAsync 请求，Reset()/MarkDisliked() 绝不等待它。
-    private readonly Lock _stateLock = new();
+    private readonly object _stateLock = new();
     private readonly SemaphoreSlim _fetchGate = new(1, 1);
     private readonly Func<int, int> _nextRandomIndex = randomIndexProvider ?? (max => Random.Shared.Next(max));
     private readonly Func<long> _nowUnix = nowUnixProvider ?? (() => DateTimeOffset.UtcNow.ToUnixTimeSeconds());

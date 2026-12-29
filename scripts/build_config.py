@@ -1282,7 +1282,11 @@ def patch_audio_device_gate() -> list[str]:
         [
             (
                 "    private sealed class PlayerRuntimeState\n    {\n        public readonly object EffectsGate = new();",
-                "    private sealed class PlayerRuntimeState\n    {\n        public readonly Lock StateGate = new();\n        public readonly object EffectsGate = new();",
+                "    private sealed class PlayerRuntimeState\n    {\n        public readonly object StateGate = new();\n        public readonly object EffectsGate = new();",
+            ),
+            (
+                "        public readonly Lock StateGate = new();",
+                "        public readonly object StateGate = new();",
             ),
         ],
     ):
@@ -1966,6 +1970,54 @@ def patch_audio_device_gate() -> list[str]:
         }
         finally
         {
+            ClearPendingAbortableSource(pendingAbortable);
+        }""",
+            ),
+            (
+                """    // 打开并挂载音频流：设备初始化与句柄提交在短锁内完成，耗时探测/网络 I/O 在锁外执行，避免阻塞其他播放器实例与主线程 Stop。
+    private bool LoadCore(""",
+                """    private void ClearPendingAbortableSource(IAbortableStreamSource? pendingAbortable)
+    {
+        if (pendingAbortable == null)
+        {
+            return;
+        }
+
+        lock (_state.StateGate)
+        {
+            if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
+            {
+                _state.PendingAbortableSource = null;
+            }
+        }
+    }
+
+    // 打开并挂载音频流：设备初始化与句柄提交在短锁内完成，耗时探测/网络 I/O 在锁外执行，避免阻塞其他播放器实例与主线程 Stop。
+    private bool LoadCore(""",
+            ),
+            (
+                """    private void ClearPendingAbortableSource(IAbortableStreamSource? pendingAbortable)
+    {
+        if (pendingAbortable == null)
+        {
+            return;
+        }
+
+        lock (_state.StateGate)
+        {
+            if (ReferenceEquals(_state.PendingAbortableSource, pendingAbortable))
+            {
+                _state.PendingAbortableSource = null;
+            }
+        }
+    }
+
+    private void ClearPendingAbortableSource(IAbortableStreamSource? pendingAbortable)""",
+                """    private void ClearPendingAbortableSource(IAbortableStreamSource? pendingAbortable)""",
+            ),
+            (
+                """        finally
+        {
             if (pendingAbortable != null)
             {
                 lock (_state.StateGate)
@@ -1976,6 +2028,10 @@ def patch_audio_device_gate() -> list[str]:
                     }
                 }
             }
+        }""",
+                """        finally
+        {
+            ClearPendingAbortableSource(pendingAbortable);
         }""",
             ),
             (
@@ -2163,6 +2219,48 @@ def patch_audio_device_gate() -> list[str]:
     ):
         changed.append(str(transport_cs.relative_to(REPO_ROOT)))
 
+    # 将位于 finally 块内的状态互斥锁统一调整为 Monitor 对象锁，防止异常/退出路径中作用域未释放导致锁残留。
+    finally_lock_patches: list[tuple[Path, str, str]] = [
+        (
+            simple_audio_dir / "TrackVolumeNormalizer.cs",
+            "    private sealed class InflightEstimate\n    {\n        private readonly Lock _gate = new();",
+            "    private sealed class InflightEstimate\n    {\n        private readonly object _gate = new();",
+        ),
+        (
+            simple_audio_dir / "Transitions" / "ManagedBassTransitionAnalysisService.cs",
+            "    private sealed class InflightAnalysis\n    {\n        private readonly Lock _gate = new();",
+            "    private sealed class InflightAnalysis\n    {\n        private readonly object _gate = new();",
+        ),
+        (
+            REPO_ROOT / "src" / "Libraries" / "KaMusic.Core" / "Favorites" / "FavoriteLibraryService.cs",
+            "    private readonly Lock _likeCacheStateLock = new();",
+            "    private readonly object _likeCacheStateLock = new();",
+        ),
+        (
+            REPO_ROOT / "src" / "Libraries" / "KaMusic.AvaloniaCore" / "Services" / "SettingsService.cs",
+            "    private static readonly Lock SaveGate = new();\n    private static readonly Lock ScheduleGate = new();",
+            "    private static readonly object SaveGate = new();\n    private static readonly object ScheduleGate = new();",
+        ),
+        (
+            REPO_ROOT / "src" / "Apps" / "KugouAvaloniaPlayer" / "Services" / "TaskbarLyricsService.Windows.cs",
+            "    private readonly Lock _sync = new();",
+            "    private readonly object _sync = new();",
+        ),
+        (
+            REPO_ROOT / "src" / "Libraries" / "KugouPlayer.ListeningHistory" / "CloudSyncPolicies.cs",
+            "    private readonly Func<double> _clock;\n    private readonly Lock _gate = new();",
+            "    private readonly Func<double> _clock;\n    private readonly object _gate = new();",
+        ),
+        (
+            REPO_ROOT / "src" / "Libraries" / "KaMusic.LocalRec" / "Pipeline" / "NeteaseHeartbeatSessionBuffer.cs",
+            "    private readonly Lock _stateLock = new();",
+            "    private readonly object _stateLock = new();",
+        ),
+    ]
+    for path, old, new in finally_lock_patches:
+        if replace_in_file(path, [(old, new)]):
+            changed.append(str(path.relative_to(REPO_ROOT)))
+
     return changed
 
 
@@ -2272,7 +2370,7 @@ dotnet build {PACKAGE_ID}.slnx -c Release
 - 新增应用内多节点国内高速镜像更新模块（6 秒自动故障转移 + 官方 SHA-256 校验）
 - 优化设置关于页发行说明实时拉取通道
 - 统一桌面端、任务栏歌词进程与 CLI 终端播放器标识配置
-- 优化音频设备锁与停播并发控制，提升长时间后台运行与托盘唤醒稳定性
+- 优化音频设备锁与停播状态锁释放机制，修复长时间播放与切歌时状态锁残留导致的播放假死问题
 
 ## 免责声明
 

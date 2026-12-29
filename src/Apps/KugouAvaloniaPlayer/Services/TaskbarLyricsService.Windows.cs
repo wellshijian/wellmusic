@@ -18,7 +18,7 @@ public sealed class TaskbarLyricsService : ITaskbarLyricsService
     private const double ImmediateSeekThresholdMs = 250d;
 
     private readonly ILogger<TaskbarLyricsService> _logger;
-    private readonly Lock _sync = new();
+    private readonly object _sync = new();
     private readonly PlayerViewModel _player;
     private Process? _process;
     private StreamWriter? _writer;

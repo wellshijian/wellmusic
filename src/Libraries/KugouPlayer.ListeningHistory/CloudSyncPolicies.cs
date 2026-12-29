@@ -354,7 +354,7 @@ public sealed class CloudGradeSyncCoordinator
     private readonly Action<long>? _onLedgerUpdated;
     private readonly Action<string, Exception?>? _onWarning;
     private readonly Func<double> _clock;
-    private readonly Lock _gate = new();
+    private readonly object _gate = new();
 
     private string _accountKey = "";
     private double _pendingMs;

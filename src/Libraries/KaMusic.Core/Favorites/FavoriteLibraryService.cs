@@ -67,7 +67,7 @@ public sealed class FavoriteLibraryService(
 
     private readonly Dictionary<string, int> _hashToFileId = new();
     private readonly SemaphoreSlim _likeCacheLoadLock = new(1, 1);
-    private readonly Lock _likeCacheStateLock = new();
+    private readonly object _likeCacheStateLock = new();
     private readonly HashSet<string> _likedHashes = [];
     private bool _hasLoggedFirstLikeCacheSuccess;
     private string _likeListIdForAction = LikeListIdForAction;
