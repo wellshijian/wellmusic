@@ -198,6 +198,71 @@ public sealed class DesktopWave1D2Tests
         Assert.Contains(mapping, source, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void WindowsTaskbarNativeBuild_EnforcesStaticCrtAndBackgroundClockInterpolation()
+    {
+        var taskbarServiceCs = ReadDesktopFile("Services", "TaskbarLyricsService.Windows.cs");
+        Assert.Contains("nameof(PlayerViewModel.FloatingLyricPosition)", taskbarServiceCs, StringComparison.Ordinal);
+        Assert.Contains("nameof(PlayerViewModel.IsBuffering)", taskbarServiceCs, StringComparison.Ordinal);
+        Assert.Contains("_player.CurrentPlaybackPositionSeconds * 1000d", taskbarServiceCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("_player.CurrentPositionSeconds * 1000d", taskbarServiceCs, StringComparison.Ordinal);
+
+        var mainWindowCs = ReadDesktopFile("Views", "MainWindow.axaml.cs");
+        Assert.Contains("hasBackgroundInterpolatedLyricConsumer:", mainWindowCs, StringComparison.Ordinal);
+        Assert.Contains("nameof(MainWindowViewModel.IsTaskbarLyricsEnabled)", mainWindowCs, StringComparison.Ordinal);
+
+        var cmakeLists = File.ReadAllText(Path.Combine(RepoRoot, "src", "Native", "KugouTaskbarLyricsNative", "CMakeLists.txt"));
+        var cmakeNonCommentLines = string.Join(
+            '\n',
+            cmakeLists.Split('\n').Where(static line => !line.TrimStart().StartsWith('#')));
+        Assert.Contains("CMAKE_MSVC_RUNTIME_LIBRARY", cmakeNonCommentLines, StringComparison.Ordinal);
+        Assert.Contains("MultiThreaded$<$<CONFIG:Debug>:Debug>", cmakeNonCommentLines, StringComparison.Ordinal);
+        Assert.DoesNotContain("/MT", cmakeNonCommentLines, StringComparison.Ordinal);
+
+        var cargoConfigPath = Path.Combine(RepoRoot, "src", "Native", "KugouTaskbarNative", ".cargo", "config.toml");
+        Assert.True(File.Exists(cargoConfigPath), $"Expected Rust static CRT config at: {cargoConfigPath}");
+        var cargoConfig = File.ReadAllText(cargoConfigPath);
+        Assert.Contains("x86_64-pc-windows-msvc", cargoConfig, StringComparison.Ordinal);
+        Assert.Contains("aarch64-pc-windows-msvc", cargoConfig, StringComparison.Ordinal);
+        Assert.Contains("target-feature=+crt-static", cargoConfig, StringComparison.Ordinal);
+
+        var buildScript = File.ReadAllText(Path.Combine(RepoRoot, ".github", "scripts", "build-windows-native.ps1"));
+        Assert.Contains("Assert-NoVcRuntimeImports -FilePath $destDll", buildScript, StringComparison.Ordinal);
+        Assert.Contains("Assert-NoVcRuntimeImports -FilePath $destExe", buildScript, StringComparison.Ordinal);
+
+        var vcHelperCs = ReadDesktopFile("Services", "WindowsVcRedistHelper.cs");
+        Assert.Contains("https://aka.ms/vc14/vc_redist.x64.exe", vcHelperCs, StringComparison.Ordinal);
+        Assert.Contains("https://aka.ms/vc14/vc_redist.arm64.exe", vcHelperCs, StringComparison.Ordinal);
+        Assert.Contains("TryPromptOnNativeLoadFailure", mainWindowCs, StringComparison.Ordinal);
+        Assert.Contains("TryPromptOnProcessExitCode", taskbarServiceCs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StartupAutoPlaySetting_RoundTripsAotJsonAndWiresDesktopStartupSequence()
+    {
+        var defaults = new KugouAvaloniaPlayer.Models.AppSettings();
+        Assert.False(defaults.AutoPlayOnStartup);
+
+        var enabled = new KugouAvaloniaPlayer.Models.AppSettings { AutoPlayOnStartup = true };
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            enabled,
+            KugouAvaloniaPlayer.Services.AppSettingsJsonContext.Default.AppSettings);
+        Assert.Contains("\"AutoPlayOnStartup\":true", json, StringComparison.Ordinal);
+        var restored = System.Text.Json.JsonSerializer.Deserialize(
+            json,
+            KugouAvaloniaPlayer.Services.AppSettingsJsonContext.Default.AppSettings);
+        Assert.NotNull(restored);
+        Assert.True(restored.AutoPlayOnStartup);
+
+        var playbackSection = ReadDesktopFile("Views", "Settings", "PlaybackSection.axaml");
+        Assert.Contains("AutoPlayOnStartup", playbackSection, StringComparison.Ordinal);
+        Assert.Contains("启动后自动播放", playbackSection, StringComparison.Ordinal);
+
+        var mainWindowVm = ReadDesktopFile("ViewModels", "MainWindowViewModel.cs");
+        Assert.Contains("_startupDailyRecommendReady", mainWindowVm, StringComparison.Ordinal);
+        Assert.Contains("Player.TryAutoPlayOnStartupAsync", mainWindowVm, StringComparison.Ordinal);
+    }
+
     private static string ReadDesktopFile(params string[] relativeParts)
     {
         var fullPath = Path.Combine([DesktopAppDir, .. relativeParts]);

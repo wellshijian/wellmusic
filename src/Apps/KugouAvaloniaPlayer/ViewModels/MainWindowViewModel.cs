@@ -36,6 +36,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly IAppUpdateService _appUpdateService;
     private readonly IAudioMatchDialogService _audioMatchDialogService;
     private readonly IDesktopLyricWindowService _desktopLyricWindowService;
+    private readonly ITaskbarLyricsService _taskbarLyricsService;
     private readonly DailyRecommendViewModel _dailyRecommendViewModel;
     private readonly ILogger<MainWindowViewModel> _logger;
     private readonly ILoginDialogService _loginDialogService;
@@ -49,6 +50,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     private readonly UserCloudViewModel _userCloudViewModel;
     private readonly KgSessionManager _sessionManager;
     private readonly SettingViewModel _settingViewModel;
+    private readonly TaskCompletionSource _startupDailyRecommendReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly int _startupPlayRequestVersion;
 
     [ObservableProperty]
     public partial PageViewModelBase ActivePage { get; set; }
@@ -58,6 +61,9 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
     [ObservableProperty]
     public partial bool IsDesktopLyricEnabled { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsTaskbarLyricsEnabled { get; set; }
 
     [ObservableProperty]
     public partial bool IsLoggedIn { get; set; }
@@ -158,6 +164,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         IAppUpdateService appUpdateService,
         IAudioMatchDialogService audioMatchDialogService,
         IDesktopLyricWindowService desktopLyricWindowService,
+        ITaskbarLyricsService taskbarLyricsService,
         ILoginDialogService loginDialogService,
         ILoginInitializationService loginInitializationService,
         IMainWindowService mainWindowService,
@@ -184,6 +191,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         _appUpdateService = appUpdateService;
         _audioMatchDialogService = audioMatchDialogService;
         _desktopLyricWindowService = desktopLyricWindowService;
+        _taskbarLyricsService = taskbarLyricsService;
         _loginDialogService = loginDialogService;
         _loginInitializationService = loginInitializationService;
         _mainWindowService = mainWindowService;
@@ -202,6 +210,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
 
         _settingViewModel.CheckForUpdateRequested += OnCheckForUpdateRequested;
         _desktopLyricWindowService.IsOpenChanged += OnDesktopLyricWindowStateChanged;
+        _taskbarLyricsService.IsEnabledChanged += OnTaskbarLyricsStateChanged;
 
         Player = player;
         SongInteractions = songInteractionService;
@@ -218,6 +227,7 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         ActivePage = _dailyRecommendViewModel;
         SelectedMenuPage = _dailyRecommendViewModel;
         IsDesktopLyricEnabled = _desktopLyricWindowService.IsOpen;
+        IsTaskbarLyricsEnabled = _taskbarLyricsService.IsEnabled;
         ScheduleInitialCustomBackground(_uiPreferencesState.Current.AppBackground);
         BottomPlaybackBarMaterial = (VelaSurfaceMaterial)_uiPreferencesState.Current.BottomPlaybackBarMaterial;
         _uiPreferencesState.PropertyChanged += OnUiPreferencesChanged;
@@ -234,6 +244,8 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 OnLogoutRequested();
         });
 
+        _startupPlayRequestVersion = Player.PlayRequestVersion;
+
         _ = InitializeStartupAsync();
 
         _ = ApplyDeferredStartupPreferencesAsync();
@@ -243,8 +255,16 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         try
         {
-            await LoadLocalSessionOrLogin();
-            await GetDailyRecommendations();
+            try
+            {
+                await LoadLocalSessionOrLogin();
+                await GetDailyRecommendations();
+            }
+            finally
+            {
+                _startupDailyRecommendReady.TrySetResult();
+            }
+
             if (SettingsManager.Settings.AutoCheckUpdate)
                 await _appUpdateService.CheckForUpdatesAsync();
         }
@@ -259,10 +279,16 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         try
         {
             await Task.Delay(TimeSpan.FromMilliseconds(800));
+            if (_isDisposed)
+                return;
+
             await Player.RestoreCachedPlaybackQueueAsync();
 
             await Dispatcher.UIThread.InvokeAsync(() =>
             {
+                if (_isDisposed)
+                    return;
+
                 var savedPlaybackMode = SettingsManager.Settings.PlaybackMode;
                 if (savedPlaybackMode != PlayMode.Normal)
                     Player.ApplySavedPlaybackModePreference();
@@ -270,6 +296,22 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
                 if (SettingsManager.Settings.OpenDesktopLyricOnStartup && !_desktopLyricWindowService.IsOpen)
                     _desktopLyricWindowService.Toggle();
             });
+
+            if (!_isDisposed && SettingsManager.Settings.AutoPlayOnStartup)
+            {
+                await Player.TryAutoPlayOnStartupAsync(
+                    _startupPlayRequestVersion,
+                    async () =>
+                    {
+                        await _startupDailyRecommendReady.Task;
+                        if (_isDisposed)
+                            return Array.Empty<SongItem>();
+
+                        return await Dispatcher.UIThread.InvokeAsync(() =>
+                            (IReadOnlyList<SongItem>)_dailyRecommendViewModel.Songs.ToList());
+                    },
+                    shouldContinue: () => !_isDisposed && SettingsManager.Settings.AutoPlayOnStartup);
+            }
         }
         catch (Exception ex)
         {
@@ -518,6 +560,17 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
         }
 
         Dispatcher.UIThread.Post(() => IsDesktopLyricEnabled = isOpen);
+    }
+
+    private void OnTaskbarLyricsStateChanged(bool isEnabled)
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+        {
+            IsTaskbarLyricsEnabled = isEnabled;
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() => IsTaskbarLyricsEnabled = isEnabled);
     }
 
     partial void OnIsCreatedPlaylistsExpandedChanged(bool value)
@@ -978,11 +1031,13 @@ public partial class MainWindowViewModel : ObservableObject, IDisposable
             return;
 
         _isDisposed = true;
+        _startupDailyRecommendReady.TrySetResult();
         Interlocked.Increment(ref _customBackgroundVersion);
         _messenger.UnregisterAll(this);
         _uiPreferencesState.PropertyChanged -= OnUiPreferencesChanged;
         _settingViewModel.CheckForUpdateRequested -= OnCheckForUpdateRequested;
         _desktopLyricWindowService.IsOpenChanged -= OnDesktopLyricWindowStateChanged;
+        _taskbarLyricsService.IsEnabledChanged -= OnTaskbarLyricsStateChanged;
         _navigationService.CurrentPageChanged -= OnNavigationCurrentPageChanged;
         PlaylistsViewModel.Items.CollectionChanged -= OnPlaylistItemsChanged;
         PlaylistsViewModel.PropertyChanged -= OnPlaylistViewModelPropertyChanged;
