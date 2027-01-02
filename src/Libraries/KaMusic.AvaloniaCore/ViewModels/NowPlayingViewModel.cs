@@ -60,6 +60,7 @@ public partial class NowPlayingViewModel : ViewModelBase, IDisposable
             SettingsManager.Settings.PendoloMouseParallax ??= new MouseParallaxSettings());
         FumeParallaxTuning = new MouseParallaxTuningViewModel(
             SettingsManager.Settings.FumeMouseParallax ??= new MouseParallaxSettings());
+        FumeParallaxTuning.PropertyChanged += OnFumeParallaxTuningPropertyChanged;
 
         Player.PropertyChanged += OnPlayerPropertyChanged;
         _isInitializing = true;
@@ -94,7 +95,9 @@ public partial class NowPlayingViewModel : ViewModelBase, IDisposable
     [NotifyPropertyChangedFor(nameof(IsFoliaThemeActive))]
     [NotifyPropertyChangedFor(nameof(IsFoliaLatentMaterialActive))]
     [NotifyPropertyChangedFor(nameof(IsExternalLatentBackdropActive))]
+    [NotifyPropertyChangedFor(nameof(IsFumeInlineLatentBackdropActive))]
     [NotifyPropertyChangedFor(nameof(IsFoliaBlurredCoverActive))]
+    [NotifyPropertyChangedFor(nameof(IsSharedCoverBackdropActive))]
     [NotifyPropertyChangedFor(nameof(IsThemePickerEnabled))]
     public partial bool IsOpen { get; set; }
 
@@ -160,7 +163,9 @@ public partial class NowPlayingViewModel : ViewModelBase, IDisposable
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsFoliaLatentMaterialActive))]
     [NotifyPropertyChangedFor(nameof(IsExternalLatentBackdropActive))]
+    [NotifyPropertyChangedFor(nameof(IsFumeInlineLatentBackdropActive))]
     [NotifyPropertyChangedFor(nameof(IsFoliaBlurredCoverActive))]
+    [NotifyPropertyChangedFor(nameof(IsSharedCoverBackdropActive))]
     [NotifyPropertyChangedFor(nameof(IsLatentMaterialBackground))]
     [NotifyPropertyChangedFor(nameof(IsBlurredCoverBackground))]
     [NotifyPropertyChangedFor(nameof(FoliaBackgroundModeIndex))]
@@ -178,7 +183,9 @@ public partial class NowPlayingViewModel : ViewModelBase, IDisposable
     [NotifyPropertyChangedFor(nameof(IsFoliaThemeActive))]
     [NotifyPropertyChangedFor(nameof(IsFoliaLatentMaterialActive))]
     [NotifyPropertyChangedFor(nameof(IsExternalLatentBackdropActive))]
+    [NotifyPropertyChangedFor(nameof(IsFumeInlineLatentBackdropActive))]
     [NotifyPropertyChangedFor(nameof(IsFoliaBlurredCoverActive))]
+    [NotifyPropertyChangedFor(nameof(IsSharedCoverBackdropActive))]
     [NotifyPropertyChangedFor(nameof(IsStandardLayoutVisible))]
     [NotifyPropertyChangedFor(nameof(CurrentThemePresetName))]
     public partial NowPlayingThemePreset SelectedThemePreset { get; set; } =
@@ -276,12 +283,68 @@ public partial class NowPlayingViewModel : ViewModelBase, IDisposable
     public bool IsFoliaLatentMaterialActive =>
         IsFoliaThemeActive && FoliaBackgroundMode == FoliaVisualizerBackgroundMode.LatentMaterial;
 
-    /// <summary>仅非 SilkShell 承载的传统 Folia 主题（如浮名 Fume）才需要外部第二套 OpenGL 背景控件；凝彩/绘光/十四行诗已全部合并进单 OpenGL 上下文。</summary>
+    /// <summary>
+    /// 桌面端浮名默认通过单 OpenGL 上下文内联 LatentBackdropPass；仅当用户启用 3D 鼠标视差倾斜前景时，
+    /// 才回退使用外部静止的 LatentBackgroundControl，防止前景透视旋转露出四角黑边。
+    /// </summary>
     public bool IsExternalLatentBackdropActive =>
-        IsOpen && IsFumeTheme && FoliaBackgroundMode == FoliaVisualizerBackgroundMode.LatentMaterial;
+        ShouldUseExternalLatentBackdrop(IsOpen, SelectedThemePreset, FoliaBackgroundMode, FumeParallaxTuning.Enabled);
+
+    public bool IsFumeInlineLatentBackdropActive =>
+        ShouldUseFumeInlineLatentBackdrop(IsOpen, SelectedThemePreset, FoliaBackgroundMode, FumeParallaxTuning.Enabled);
+
+    public static bool ShouldUseExternalLatentBackdrop(
+        bool isOpen,
+        NowPlayingThemePreset preset,
+        FoliaVisualizerBackgroundMode foliaBackgroundMode,
+        bool fumeParallaxEnabled) =>
+        isOpen &&
+        NowPlayingThemePresetRegistry.Normalize(preset) == NowPlayingThemePreset.Fume &&
+        foliaBackgroundMode == FoliaVisualizerBackgroundMode.LatentMaterial &&
+        fumeParallaxEnabled;
+
+    public static bool ShouldUseFumeInlineLatentBackdrop(
+        bool isOpen,
+        NowPlayingThemePreset preset,
+        FoliaVisualizerBackgroundMode foliaBackgroundMode,
+        bool fumeParallaxEnabled) =>
+        isOpen &&
+        NowPlayingThemePresetRegistry.Normalize(preset) == NowPlayingThemePreset.Fume &&
+        foliaBackgroundMode == FoliaVisualizerBackgroundMode.LatentMaterial &&
+        !fumeParallaxEnabled;
+
+    private void OnFumeParallaxTuningPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName) ||
+            e.PropertyName == nameof(MouseParallaxTuningViewModel.Enabled))
+        {
+            OnPropertyChanged(nameof(IsExternalLatentBackdropActive));
+            OnPropertyChanged(nameof(IsFumeInlineLatentBackdropActive));
+        }
+    }
 
     public bool IsFoliaBlurredCoverActive =>
         IsFoliaThemeActive && FoliaBackgroundMode == FoliaVisualizerBackgroundMode.BlurredCover;
+
+    /// <summary>当前是否需要宿主层共享封面/人像模糊背景；不透明 GL 主题（帧画或动态材质）完全遮挡该层，跳过解码、模糊与叠底重绘。</summary>
+    public bool IsSharedCoverBackdropActive =>
+        ShouldUseSharedCoverBackdrop(IsOpen, SelectedThemePreset, FoliaBackgroundMode);
+
+    public static bool ShouldUseSharedCoverBackdrop(
+        bool isOpen,
+        NowPlayingThemePreset preset,
+        FoliaVisualizerBackgroundMode foliaBackgroundMode)
+    {
+        if (!isOpen)
+            return false;
+
+        var normalized = NowPlayingThemePresetRegistry.Normalize(preset);
+        if (normalized == NowPlayingThemePreset.Koma)
+            return false;
+
+        var usesFoliaBackdrop = NowPlayingThemePresetRegistry.Get(normalized).UsesFoliaBackdrop;
+        return !(usesFoliaBackdrop && foliaBackgroundMode == FoliaVisualizerBackgroundMode.LatentMaterial);
+    }
 
     public bool IsLatentMaterialBackground =>
         FoliaBackgroundMode == FoliaVisualizerBackgroundMode.LatentMaterial;

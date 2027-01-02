@@ -254,7 +254,7 @@ public partial class HistoryViewModel
                 ? TopSongs.Select(static r => r.Song).ToList()
                 : TimelineSongs();
         if (songs.Count > 0)
-            await _playback.PlayAsync(songs[0], songs);
+            await _playback.PlayCollectionAsync(songs);
     }
 
     [RelayCommand]
@@ -292,6 +292,13 @@ public partial class HistoryViewModel
     {
         if (singer != null)
             _songInteractions.NavigateToSinger(singer);
+    }
+
+    [RelayCommand]
+    private void ViewAlbum(SongItem? song)
+    {
+        if (song != null)
+            _songInteractions.NavigateToAlbum(song);
     }
 
     /// <summary>

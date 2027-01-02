@@ -341,6 +341,97 @@ public sealed class RenderingAndStartupPerfTests
         Assert.InRange(control.CachedPenCount, 1, 128);
     }
 
+    [Fact]
+    public void MouseParallax3D_DefersRotate3DTransformUntilEnabledAndDetachesWhenDisabled()
+    {
+        var control = new Border { Width = 300, Height = 200 };
+        var parallax = new MouseParallax3D(control);
+
+        parallax.Attach();
+        Assert.Null(control.RenderTransform);
+
+        parallax.Configure(enabled: false, maxTilt: 14, response: 7.5, originX: 0.5, originY: 0.5);
+        Assert.Null(control.RenderTransform);
+
+        parallax.Configure(enabled: true, maxTilt: 14, response: 7.5, originX: 0.5, originY: 0.5);
+        Assert.Null(control.RenderTransform);
+
+        parallax.Detach();
+        Assert.Null(control.RenderTransform);
+    }
+
+    [Fact]
+    public void PendoloTextCache_ReusesFormattedTextAcrossAlphaChangesWithCachedBrush()
+    {
+        var control = new PendoloVisualizerControl();
+        var cache = new PendoloTextCache();
+        var typeface = new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Normal);
+
+        cache.BeginFrame();
+        var c1 = Color.FromArgb(200, 255, 255, 255);
+        var first = cache.Get(0, "夜色降临在沉默的海港", typeface, 24, 600, c1, control.GetBrush(c1));
+        cache.EndFrame();
+
+        cache.BeginFrame();
+        var c2 = Color.FromArgb(140, 255, 255, 255);
+        var second = cache.Get(0, "夜色降临在沉默的海港", typeface, 24, 600, c2, control.GetBrush(c2));
+        cache.EndFrame();
+
+        Assert.Same(first, second);
+    }
+
+    [Theory]
+    [InlineData(false, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Standard, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.BlurredCover, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Standard, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, true)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Pendolo, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, true)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Koma, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.BlurredCover, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Koma, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Fume, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Fume, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.BlurredCover, true)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Sonnet, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Sonnet, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.BlurredCover, true)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Lumiere, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Lumiere, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.BlurredCover, true)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Tempera, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Tempera, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.BlurredCover, true)]
+    public void NowPlayingViewModel_SharedCoverBackdropActive_MatchesOpaqueThemeContract(
+        bool isOpen,
+        KugouAvaloniaPlayer.Models.NowPlayingThemePreset preset,
+        KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode mode,
+        bool expected)
+    {
+        Assert.Equal(expected, KugouAvaloniaPlayer.ViewModels.NowPlayingViewModel.ShouldUseSharedCoverBackdrop(isOpen, preset, mode));
+    }
+
+    [Theory]
+    [InlineData(false, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Fume, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, false, false, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Fume, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, false, true, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Fume, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, true, false, true)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Fume, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.BlurredCover, false, false, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Fume, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.BlurredCover, true, false, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Sonnet, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, false, false, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Sonnet, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, true, false, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Lumiere, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, true, false, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Tempera, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, true, false, false)]
+    [InlineData(true, KugouAvaloniaPlayer.Models.NowPlayingThemePreset.Koma, KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode.LatentMaterial, true, false, false)]
+    public void NowPlayingViewModel_FumeBackdropRouting_EnforcesSingleContextByDefaultAndParallaxFallback(
+        bool isOpen,
+        KugouAvaloniaPlayer.Models.NowPlayingThemePreset preset,
+        KugouAvaloniaPlayer.Models.FoliaVisualizerBackgroundMode mode,
+        bool fumeParallaxEnabled,
+        bool expectedInline,
+        bool expectedExternal)
+    {
+        var actualInline = KugouAvaloniaPlayer.ViewModels.NowPlayingViewModel.ShouldUseFumeInlineLatentBackdrop(
+            isOpen, preset, mode, fumeParallaxEnabled);
+        var actualExternal = KugouAvaloniaPlayer.ViewModels.NowPlayingViewModel.ShouldUseExternalLatentBackdrop(
+            isOpen, preset, mode, fumeParallaxEnabled);
+
+        Assert.Equal(expectedInline, actualInline);
+        Assert.Equal(expectedExternal, actualExternal);
+        Assert.False(actualInline && actualExternal, "Inline and external Latent backdrops must never be active simultaneously.");
+    }
+
     private static BgraPixelSnapshot CreateSplitBgraSnapshot(int width, int height)
     {
         var stride = width * 4;

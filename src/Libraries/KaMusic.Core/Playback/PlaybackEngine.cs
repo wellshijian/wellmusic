@@ -160,6 +160,7 @@ public sealed class PlaybackEngine : IDisposable
     private CancellationTokenSource? _resumeCancellation;
     private long _transitionCleanupSequence;
     private int _playRequestVersion;
+    private readonly Func<int> _getPlayRequestVersion;
     private int _consecutiveFailures;
     private int _pendingTrackChanges;
     private int _isWatchdogRecovering;
@@ -195,6 +196,7 @@ public sealed class PlaybackEngine : IDisposable
         ILogger<PlaybackEngine>? logger = null)
     {
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
+        _getPlayRequestVersion = () => PlayRequestVersion;
         _player = coordinator.Player;
         _sourceRecovery = sourceRecovery ?? throw new ArgumentNullException(nameof(sourceRecovery));
         _queueCacheStore = queueCacheStore;
@@ -216,7 +218,7 @@ public sealed class PlaybackEngine : IDisposable
             _logger);
         _seekScheduler = new SeekScheduler(
             ApplySeekTarget,
-            () => Volatile.Read(ref _playRequestVersion),
+            _getPlayRequestVersion,
             _logger);
 
         _queue.Changed += OnQueueCoreChanged;
@@ -334,6 +336,28 @@ public sealed class PlaybackEngine : IDisposable
         bool preservePersonalFm = false,
         PlaybackTriggerSource triggerSource = PlaybackTriggerSource.User) =>
         PlayEntryCoreAsync(entry, context, preservePersonalFm, triggerSource, startPositionSeconds: null);
+
+    public Task<bool> ReplaceQueueAndPlayAsync(
+        PlaybackQueueEntry selectedEntry,
+        IReadOnlyList<PlaybackQueueEntry> entries,
+        PlaybackTriggerSource triggerSource = PlaybackTriggerSource.User)
+    {
+        ArgumentNullException.ThrowIfNull(selectedEntry);
+        ArgumentNullException.ThrowIfNull(entries);
+
+        if (Volatile.Read(ref _disposeState) != 0)
+            return Task.FromResult(false);
+
+        if (_personalFm is { IsActive: true })
+            _personalFm.Clear();
+
+        _isPersonalFmQueue = false;
+        var activeEntry = _queue.SetupEntries(selectedEntry, entries, isPersonalFm: false);
+        ResetTransitionPipeline(cancelPreparedTrack: true);
+        QueueChanged?.Invoke();
+
+        return PlayEntryAsync(activeEntry, context: null, preservePersonalFm: false, triggerSource: triggerSource);
+    }
 
     private async Task<bool> PlayEntryCoreAsync(
         PlaybackQueueEntry? entry,
@@ -1069,7 +1093,7 @@ public sealed class PlaybackEngine : IDisposable
             task = Task.CompletedTask;
         }
 
-        _transitionController.RefreshPreparedNormalization(() => Volatile.Read(ref _playRequestVersion));
+        _transitionController.RefreshPreparedNormalization(_getPlayRequestVersion);
         return task;
     }
 
@@ -1570,12 +1594,18 @@ public sealed class PlaybackEngine : IDisposable
         _currentPositionSeconds = positionSeconds;
     }
 
-    internal void CheckStallWatchdog(double positionSeconds)
+    internal void CheckStallWatchdog(double positionSeconds) =>
+        ObserveProgress(positionSeconds, _player.IsPaused, runWatchdog: true);
+
+    private void ObserveProgress(double positionSeconds, bool paused, bool runWatchdog)
     {
-        if (!IsWatchdogSuppressed && _isPlaying && !_player.IsPaused)
+        if (!IsWatchdogSuppressed && _isPlaying && !paused)
             _remoteRecovery.ResetAttemptsIfProgressed(positionSeconds);
 
-        var stallDecision = _watchdog.EvaluateProgressStall(positionSeconds, _isPlaying, _player.IsPaused, IsWatchdogSuppressed);
+        if (!runWatchdog)
+            return;
+
+        var stallDecision = _watchdog.EvaluateProgressStall(positionSeconds, _isPlaying, paused, IsWatchdogSuppressed);
         if (stallDecision == WatchdogDecision.TriggerRecovery)
             TriggerBackgroundRecovery("检测到音频播放进度持续停滞");
     }
@@ -1584,7 +1614,7 @@ public sealed class PlaybackEngine : IDisposable
         _transitionController.EnsurePreparedNextAsync(
             GetUpcomingEntry(),
             requestVersion,
-            () => Volatile.Read(ref _playRequestVersion),
+            _getPlayRequestVersion,
             _isSeamlessTransitionEnabled,
             cancellationToken);
 
@@ -1705,13 +1735,10 @@ public sealed class PlaybackEngine : IDisposable
 
         var pos = _player.GetPosition().TotalSeconds;
         _currentPositionSeconds = pos;
-        if (!IsWatchdogSuppressed && _isPlaying && !_player.IsPaused)
-            _remoteRecovery.ResetAttemptsIfProgressed(pos);
+        var paused = _player.IsPaused;
+        ObserveProgress(pos, paused, runWatchdog);
 
-        if (runWatchdog)
-            CheckStallWatchdog(pos);
-
-        _historyService?.Tick(pos, _playbackSpeed, _isPlaying && !_player.IsPaused && !_isBuffering && !_isSwitchingQuality);
+        _historyService?.Tick(pos, _playbackSpeed, _isPlaying && !paused && !_isBuffering && !_isSwitchingQuality);
 
         var totalDuration = _totalDurationSeconds > 0 ? _totalDurationSeconds : _player.GetDuration().TotalSeconds;
         var remainingSec = Math.Max(0, totalDuration - pos);
@@ -1742,10 +1769,11 @@ public sealed class PlaybackEngine : IDisposable
                         _currentEntry,
                         totalDuration,
                         requestVersion,
-                        () => Volatile.Read(ref _playRequestVersion),
+                        _getPlayRequestVersion,
                         loadCts.Token);
 
-                crossfadeTriggered = TryStartAutoCrossfade(remainingSec, pos);
+                if (_transitionController.PreparedNextTrack != null)
+                    crossfadeTriggered = TryStartAutoCrossfade(remainingSec, pos);
             }
         }
 

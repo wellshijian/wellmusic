@@ -406,6 +406,105 @@ public sealed class KaMusicPlaybackCoreTests : IDisposable
         versionedScheduler.Dispose();
     }
 
+    [Theory]
+    [InlineData(1.01, 1.02, 300, false)]
+    [InlineData(1.09, 1.11, 300, true)]
+    [InlineData(1.02, 1.01, 300, true)]
+    [InlineData(1.01, 1.02, 10, true)]
+    [InlineData(1.01, 1.02, 0, true)]
+    [InlineData(295.11, 295.12, 295.12, true)]
+    public void CompactProgressTracksShortClipsRewindsAndEnd(double before, double after, double duration, bool refresh)
+    {
+        Assert.Equal(refresh, PlayerViewModel.ShouldRefreshCompactProgress(before, after, duration));
+    }
+
+    [Fact]
+    public void QueueTrackViewsStayLiveAcrossShuffleUpdatesAndClear()
+    {
+        var queue = new PlaybackQueue(new Random(42));
+        var items = queue.Items;
+        var original = queue.OriginalItems;
+        queue.AddToEnd([new Track { Hash = "A" }, new Track { Hash = "B" }, new Track { Hash = "A" }]);
+        var id = queue.Entries[2].Id;
+        queue.SetShuffleMode(true);
+        var updated = new Track { Hash = "A", Name = "Updated" };
+        queue.UpdateEntryTrack(id, updated);
+        Assert.Same(updated, original[2]);
+        Assert.Same(updated, items[queue.IndexOfEntry(id)]);
+        queue.RemoveEntry(id);
+        Assert.Equal(queue.Entries.Select(e => e.Track), items);
+        Assert.Equal(queue.OriginalEntries.Select(e => e.Track), original);
+        queue.Clear();
+        Assert.Empty(items);
+        Assert.Empty(original);
+    }
+
+    [Fact]
+    public void PlaybackQueueResolveCollectionStartIndexRespectsModeAndAvoidsCurrentTrack()
+    {
+        var queue = new PlaybackQueue(new Random(42));
+        var tracks = Enumerable.Range(0, 5)
+            .Select(i => new Track { Hash = $"H{i}", Name = $"Song {i}" })
+            .ToArray();
+
+        Assert.Equal(-1, queue.ResolveCollectionStartIndex(Array.Empty<Track>()));
+        Assert.Equal(0, queue.ResolveCollectionStartIndex(tracks, t => t.Hash == "H0"));
+
+        queue.SetRepeatOneMode(true);
+        Assert.Equal(0, queue.ResolveCollectionStartIndex(tracks, t => t.Hash == "H0"));
+
+        queue.SetShuffleMode(true);
+        Assert.Equal(0, queue.ResolveCollectionStartIndex([tracks[0]], t => t.Hash == "H0"));
+
+        // 无当前曲时应覆盖全部索引（含非首曲）
+        var seenAll = new HashSet<int>();
+        for (var i = 0; i < 60; i++)
+            seenAll.Add(queue.ResolveCollectionStartIndex(tracks));
+        Assert.Equal(5, seenAll.Count);
+        Assert.Contains(seenAll, idx => idx > 0);
+
+        // 存在当前曲且有其他不同候选时，绝不抽中当前曲
+        var seenExcludingFirst = new HashSet<int>();
+        for (var i = 0; i < 60; i++)
+        {
+            var picked = queue.ResolveCollectionStartIndex(tracks, t => t.Hash == "H0");
+            Assert.NotEqual(0, picked);
+            seenExcludingFirst.Add(picked);
+        }
+
+        Assert.Equal(new[] { 1, 2, 3, 4 }, seenExcludingFirst.OrderBy(i => i).ToArray());
+
+        // 全部候选均为同一当前曲目时安全回退
+        Track[] duplicates = [new() { Hash = "SAME" }, new() { Hash = "SAME" }];
+        for (var i = 0; i < 10; i++)
+        {
+            var picked = queue.ResolveCollectionStartIndex(duplicates, t => t.Hash == "SAME");
+            Assert.InRange(picked, 0, 1);
+        }
+    }
+
+    [Fact]
+    public void TailTelemetryRetainsNewestSamplesAndIncludesEightSecondBoundary()
+    {
+        var buffer = new TailTelemetryBuffer(3);
+        foreach (var second in new[] { 1, 2, 3, 10 })
+            buffer.Capture(new AudioAnalysisSnapshot
+            {
+                PositionSeconds = second, DurationSeconds = 60, Rms = second == 10 ? 0 : second,
+                Brightness = second
+            });
+
+        Assert.Equal(3, buffer.Count);
+        var metrics = buffer.BuildMetrics()!.Value;
+        Assert.Equal(5d / 3, metrics.TailRms, 6);
+        Assert.Equal(5, metrics.TailBrightness);
+        Assert.Equal(7, metrics.TailSilenceSec);
+        buffer.Capture(new AudioAnalysisSnapshot { PositionSeconds = 26, DurationSeconds = 60 });
+        Assert.Equal(1, buffer.Count);
+        buffer.Clear();
+        Assert.Null(buffer.BuildMetrics());
+    }
+
     [Fact]
     public void TailTelemetryAndTransitionPlannerComputeExpectedProfiles()
     {

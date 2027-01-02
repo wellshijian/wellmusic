@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using KugouAvaloniaPlayer.Services;
 using KugouAvaloniaPlayer.ViewModels;
 using Vela.Avalonia.Controls;
 
@@ -23,6 +24,9 @@ public partial class SongListItemControl : UserControl
 
     public static readonly StyledProperty<ICommand?> ViewSingerCommandProperty =
         AvaloniaProperty.Register<SongListItemControl, ICommand?>(nameof(ViewSingerCommand));
+
+    public static readonly StyledProperty<ICommand?> ViewAlbumCommandProperty =
+        AvaloniaProperty.Register<SongListItemControl, ICommand?>(nameof(ViewAlbumCommand));
 
     public static readonly StyledProperty<ICommand?> RemoveFromPlaylistCommandProperty =
         AvaloniaProperty.Register<SongListItemControl, ICommand?>(nameof(RemoveFromPlaylistCommand));
@@ -85,6 +89,12 @@ public partial class SongListItemControl : UserControl
     {
         get => GetValue(ViewSingerCommandProperty);
         set => SetValue(ViewSingerCommandProperty, value);
+    }
+
+    public ICommand? ViewAlbumCommand
+    {
+        get => GetValue(ViewAlbumCommandProperty);
+        set => SetValue(ViewAlbumCommandProperty, value);
     }
 
     public ICommand? RemoveFromPlaylistCommand
@@ -177,6 +187,9 @@ public partial class SongListItemControl : UserControl
         if (CreateSingerMenuItem(song) is { } singerItem)
             menu.Items.Add(singerItem);
 
+        if (CreateAlbumMenuItem(song) is { } albumItem)
+            menu.Items.Add(albumItem);
+
         menu.Items.Add(new VelaMenuItem
         {
             Header = "下一首播放",
@@ -236,25 +249,47 @@ public partial class SongListItemControl : UserControl
 
         var playlistsViewModel = FindPlaylistsViewModel();
         var localMusicLibraryViewModel = FindLocalMusicLibraryViewModel();
-        if (localMusicLibraryViewModel?.IsLocalPlaylist == true)
+        if (localMusicLibraryViewModel != null && song.LocalTrackId > 0)
         {
             menu.Items.Add(new VelaMenuItem
             {
-                Header = "设置歌曲封面",
-                Icon = KugouIcons.Image,
-                Command = SetLocalCoverCommand,
+                Header = "加入本地自建歌单...",
+                Icon = KugouIcons.PlaylistAdd,
+                Command = localMusicLibraryViewModel.AddSongToLocalPlaylistCommand,
                 CommandParameter = song
             });
 
-            menu.Items.Add(new VelaMenuItem { IsSeparator = true });
             menu.Items.Add(new VelaMenuItem
             {
-                Header = "从歌单移除",
-                Icon = KugouIcons.Trash,
-                IsDestructive = true,
-                Command = RemoveFromPlaylistCommand,
+                Header = "查看音频规格信息",
+                Icon = KugouIcons.NavMusic,
+                Command = localMusicLibraryViewModel.ShowTrackAudioInfoCommand,
                 CommandParameter = song
             });
+
+            if (!song.IsJellyfinTrack)
+            {
+                menu.Items.Add(new VelaMenuItem
+                {
+                    Header = "设置歌曲封面",
+                    Icon = KugouIcons.Image,
+                    Command = SetLocalCoverCommand ?? localMusicLibraryViewModel.SetLocalSongCoverCommand,
+                    CommandParameter = song
+                });
+            }
+
+            if (localMusicLibraryViewModel.CanRemoveSongFromSelectedPlaylist && RemoveFromPlaylistCommand != null)
+            {
+                menu.Items.Add(new VelaMenuItem { IsSeparator = true });
+                menu.Items.Add(new VelaMenuItem
+                {
+                    Header = "从歌单移除",
+                    Icon = KugouIcons.Trash,
+                    IsDestructive = true,
+                    Command = RemoveFromPlaylistCommand,
+                    CommandParameter = song
+                });
+            }
         }
         else if (playlistsViewModel?.IsOnlinePlaylist == true)
         {
@@ -306,6 +341,35 @@ public partial class SongListItemControl : UserControl
         }
 
         return singerMenuItem;
+    }
+
+    private VelaMenuItem? CreateAlbumMenuItem(SongItem song)
+    {
+        if (ViewAlbumCommand is null || !SongInteractionService.TryResolveOnlineAlbumId(song, out var albumId))
+            return null;
+
+        if (FindActiveAlbumId() == albumId)
+            return null;
+
+        var albumName = song.AlbumName?.Trim();
+        return new VelaMenuItem
+        {
+            Header = string.IsNullOrWhiteSpace(albumName) ? "查看专辑" : $"查看专辑：{albumName}",
+            Icon = KugouIcons.Album,
+            Command = ViewAlbumCommand,
+            CommandParameter = song
+        };
+    }
+
+    private long FindActiveAlbumId()
+    {
+        foreach (var ancestor in this.GetVisualAncestors())
+        {
+            if (ancestor is Control { DataContext: IActiveAlbumPage { ActiveAlbumId: > 0 } albumPage })
+                return albumPage.ActiveAlbumId;
+        }
+
+        return 0;
     }
 
     private MyPlaylistsViewModel? FindPlaylistsViewModel()

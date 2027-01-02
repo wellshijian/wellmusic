@@ -97,7 +97,8 @@ public partial class DailyRecommendViewModel : PageViewModelBase, ILoadErrorStat
             () => _customDailyRecommendClient,
             () => _localRecService,
             () => _dailyCache,
-            () => _sessionManager);
+            () => _sessionManager,
+            new LoggerForwarder<DailyRecommendOrchestrator>(_logger));
 
         PersonalFm = new PersonalFmCardViewModel(
             _player,
@@ -146,6 +147,12 @@ public partial class DailyRecommendViewModel : PageViewModelBase, ILoadErrorStat
     }
 
     [RelayCommand]
+    private Task PlayAll() =>
+        Songs.Count == 0
+            ? Task.CompletedTask
+            : ((IPlaybackCommands)_player).PlayCollectionAsync(Songs);
+
+    [RelayCommand]
     private Task PlaySong(SongItem? song) =>
         song is null
             ? Task.CompletedTask
@@ -169,6 +176,13 @@ public partial class DailyRecommendViewModel : PageViewModelBase, ILoadErrorStat
     {
         if (singer != null)
             _songInteractions.NavigateToSinger(singer);
+    }
+
+    [RelayCommand]
+    private void ViewSongAlbum(SongItem? song)
+    {
+        if (song != null)
+            _songInteractions.NavigateToAlbum(song);
     }
 
     public async Task LoadContentAsync()
